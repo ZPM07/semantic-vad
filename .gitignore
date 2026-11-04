@@ -1,0 +1,21 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Heavy / local-only dirs
+data/
+weights/
+
+# Labeling prototypes (calls internal API, not for public repo)
+scripts/labeling/
+
+# Internal company documents — not for public repo
+docs/_extracted/
+docs/research/
