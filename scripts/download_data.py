@@ -21,13 +21,14 @@ SPLITS = {
     "train": ("pipecat-ai/smart-turn-data-v3.2-train", "smart_turn_v3.2_train"),
 }
 
-def hf_list(repo: str) -> list[dict]:
-    url = f"{BASE}/api/datasets/{repo}/tree/main?recursive=true"
+def hf_list(repo: str, kind: str = "datasets", rev: str = "main") -> list[dict]:
+    url = f"{BASE}/api/{kind}/{repo}/tree/{rev}?recursive=true"
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})  # HF rejects the default python UA
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.load(r)
 
-def download(repo: str, src: str, dst: Path, expected: int) -> None:
+def download(repo: str, src: str, dst: Path, expected: int, kind: str = "datasets",
+             rev: str = "main") -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     have = dst.stat().st_size if dst.exists() else 0
     if have == expected:
@@ -38,8 +39,10 @@ def download(repo: str, src: str, dst: Path, expected: int) -> None:
     headers = {"User-Agent": "Mozilla/5.0"}
     if have:
         headers["Range"] = f"bytes={have}-"
+    # для модельных репозиториев маршрут /models/.../resolve отдаёт 404 — резолвим без префикса
+    prefix = "datasets/" if kind == "datasets" else ""
     req = urllib.request.Request(
-        f"{BASE}/datasets/{repo}/resolve/main/{src}", headers=headers)
+        f"{BASE}/{prefix}{repo}/resolve/{rev}/{src}", headers=headers)
     with urllib.request.urlopen(req, timeout=60) as r, dst.open("ab") as f:
         while chunk := r.read(1 << 20):
             f.write(chunk)
