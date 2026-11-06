@@ -52,15 +52,20 @@ def load_backbone(dirpath: Path | None = None, device: str = "cpu") -> nn.Module
 
 
 class EotClassifier(nn.Module):
-    """Энкодер GigaAM + маскированный mean+max pooling + линейная голова."""
+    """Энкодер GigaAM + маскированный mean+max pooling + линейная голова.
+
+    extra_dim > 0 добавляет к pooled-вектору внешние признаки (просодия),
+    переданные в forward вторым входом головы.
+    """
 
     def __init__(self, backbone: nn.Module, freeze_backbone: bool = True,
-                 dropout: float = 0.1):
+                 dropout: float = 0.1, extra_dim: int = 0):
         super().__init__()
         self.backbone = backbone
+        self.extra_dim = extra_dim
         self.norm = nn.LayerNorm(2 * D_MODEL)
         self.dropout = nn.Dropout(dropout)
-        self.head = nn.Linear(2 * D_MODEL, 1)
+        self.head = nn.Linear(2 * D_MODEL + extra_dim, 1)
         if freeze_backbone:
             for param in self.backbone.parameters():
                 param.requires_grad = False
@@ -77,9 +82,19 @@ class EotClassifier(nn.Module):
         mx = enc.masked_fill(~steps.unsqueeze(-1), -torch.inf).amax(1)
         return torch.cat([mean, torch.nan_to_num(mx, neginf=0.0)], dim=-1)
 
-    def forward(self, wav: Tensor, length: Tensor) -> Tensor:
-        """Логист вероятности complete, форма (B, 1)."""
-        return self.head(self.dropout(self.norm(self.encode(wav, length))))
+    def head_forward(self, emb: Tensor, extra: Tensor | None = None) -> Tensor:
+        """Голова поверх готового pooled-вектора (без энкодера и dropout)."""
+        z = self.norm(emb)
+        if self.extra_dim:
+            if extra is None:
+                raise ValueError(f"ожидаются признаки размера {self.extra_dim}")
+            z = torch.cat([z, extra.to(z.dtype)], dim=-1)
+        return self.head(z)
+
+    def forward(self, wav: Tensor, length: Tensor,
+                extra: Tensor | None = None) -> Tensor:
+        """Логит вероятности complete, форма (B, 1). extra — (B, extra_dim)."""
+        return self.dropout(self.head_forward(self.encode(wav, length), extra))
 
 
 def setup_lora(clf: EotClassifier, r: int = 16, alpha: int = 32,

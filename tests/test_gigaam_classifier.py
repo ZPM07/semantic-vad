@@ -33,6 +33,11 @@ def test_trainable_params_head_only(backbone):
     assert n_trainable(clf) == 4609  # LayerNorm(1536) + Linear(1536,1)
 
 
+def test_trainable_params_extra_dim(backbone):
+    clf = EotClassifier(backbone, freeze_backbone=True, extra_dim=8)
+    assert n_trainable(clf) == 4609 + 8
+
+
 def test_forward_shape(backbone):
     clf = EotClassifier(backbone, freeze_backbone=True).eval()
     wav = torch.randn(24000)  # 1.5 с
