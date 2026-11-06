@@ -85,7 +85,7 @@ uv run python scripts/train_gigaam.py --mode lora --epochs 20  # 1× RTX 4090, ~
 
 На русской подвыборке бенчмарка Smart Turn v3.2 дообученный GigaAM v3 CTC
 (LoRA r=16 + mean/max-голова, 2.5 % обучаемых параметров) превосходит zero-shot
-Smart Turn v3.2 по accuracy, F1 и ROC-AUC с 95 % ДИ, не исключающими ноль, и
+Smart Turn v3.2 по accuracy, F1 и ROC-AUC с 95 % ДИ, исключающими ноль, и
 одновременно резко улучшает guardrail-страты. Задача этапа выполнена. Следующие
 шаги по PLAN.md: 4-классовая разметка и многоклассовая линия, добавление
 просодических признаков (исследование: `docs/research/prosody-eot-2026-11-06.md`),
