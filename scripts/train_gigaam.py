@@ -107,7 +107,7 @@ def train_probe(clf, train_rows, val_rows, device, args):
     """Голова поверх закэшированных frozen-эмбеддингов."""
     train_emb = embed_all(clf, train_rows, device)
     val_emb = embed_all(clf, val_rows, device)
-    y_train = torch.tensor([r.label for r in train_rows])
+    y_train = torch.tensor([r.label for r in train_rows], dtype=torch.float32)
     loader = DataLoader(TensorDataset(train_emb, y_train), batch_size=args.batch,
                         shuffle=True, generator=torch.Generator().manual_seed(args.seed))
     head_params = [p for p in list(clf.norm.parameters()) + list(clf.head.parameters())]
