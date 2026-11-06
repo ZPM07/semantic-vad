@@ -36,13 +36,16 @@ def test_best_f1_threshold_separates():
 
 def test_strata_metrics():
     # midfiller-стратегия: 4 incompleter, из них 1 ложный complete -> FPR 0.25
+    # endfiller (все incomplete): 4 строки, 3 ложных complete -> FPR 0.75
     p = np.array([0.9, 0.1, 0.2, 0.1, 0.9, 0.6, 0.8, 0.2])
-    y = np.array([0, 0, 0, 0, 1, 1, 1, 1])
+    y = np.array([0, 0, 0, 0, 0, 0, 0, 0])
     mid = np.array([1, 1, 1, 1, 0, 0, 0, 0], dtype=bool)
     end = np.array([0, 0, 0, 0, 1, 1, 1, 1], dtype=bool)
     s = metrics.strata_metrics(p, y, mid, end, thr=0.5)
     assert s["midfiller_false_complete_rate"] == pytest.approx(0.25)
-    assert s["endfiller_recall"] == pytest.approx(0.75)
+    assert s["endfiller_false_complete_rate"] == pytest.approx(0.75)
+    assert s["n_midfiller_incomplete"] == 4
+    assert s["n_endfiller"] == 4
 
 
 def test_bootstrap_deterministic_and_perfect():

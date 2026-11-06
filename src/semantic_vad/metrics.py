@@ -43,20 +43,24 @@ def best_f1_threshold(p, y):
 
 
 def strata_metrics(p, y, midfiller, endfiller, thr: float = 0.5) -> dict:
-    """Guardrail-страты: FPR ложных complete на midfiller, recall на endfiller."""
+    """Guardrail-страты: доля ложных complete среди неполных реплик со филлерами.
+
+    endfiller в бенчмарке бывает только у incomplete (филлер в конце = «ещё не всё»),
+    midfiller встречается у обоих классов — для guardrail берётся его incomplete-часть.
+    """
     p = np.asarray(p, dtype=float)
     y = np.asarray(y, dtype=int)
     pred = p >= thr
     mid_incomplete = np.asarray(midfiller, dtype=bool) & (y == 0)
-    end_complete = np.asarray(endfiller, dtype=bool) & (y == 1)
+    end_rows = np.asarray(endfiller, dtype=bool)
     return {
         "threshold": float(thr),
         "midfiller_false_complete_rate": (
             float(pred[mid_incomplete].mean()) if mid_incomplete.any() else float("nan")),
-        "endfiller_recall": (
-            float(pred[end_complete].mean()) if end_complete.any() else float("nan")),
+        "endfiller_false_complete_rate": (
+            float(pred[end_rows].mean()) if end_rows.any() else float("nan")),
         "n_midfiller_incomplete": int(mid_incomplete.sum()),
-        "n_endfiller_complete": int(end_complete.sum()),
+        "n_endfiller": int(end_rows.sum()),
     }
 
 
