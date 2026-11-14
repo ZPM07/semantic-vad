@@ -23,6 +23,7 @@ DUSHA_RAW_DIR = (
     DATA_DIR / "dusha_raw"
 )  # HF-зеркало xbgoose/dusha (parquet), рабочая копия DUSHa
 DUSHA_DIR = DATA_DIR / "dusha"  # рабочий набор: wav16k/, stt/, vad_segments/, манифест
+DOMAIN_DEMO_DIR = DATA_DIR / "domain_demo"  # двухканальные демки: DataHive, InfoBayAI
 
 # Weights: model checkpoints, incl. Smart Turn and fine-tuned GigaAM (gitignored)
 WEIGHTS_DIR = PROJECT_ROOT / "weights"
