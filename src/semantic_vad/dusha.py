@@ -13,6 +13,25 @@ from collections import defaultdict
 
 CLASSES = ("complete", "incomplete", "backchannel", "wait")
 
+# Индексы классов для 3-классовой головы; wait сливается с incomplete (решение кита).
+LABEL_INDEX = {"complete": 0, "incomplete": 1, "backchannel": 2, "wait": 1}
+
+_TARGET_PREFIX_RE = re.compile(r"^\[[^\]]*\]\s*")
+
+
+def label_to_index(label: str) -> int:
+    """Метка манифеста → индекс класса головы (4 метки → 3 класса)."""
+    try:
+        return LABEL_INDEX[label]
+    except KeyError:
+        raise ValueError(f"неизвестная метка: {label}") from None
+
+
+def target_plain_text(target: str) -> str:
+    """Снимает префикс «[роль, X.X с] » со строки target сниппета/манифеста."""
+    return _TARGET_PREFIX_RE.sub("", target).strip()
+
+
 # Копия SYSTEM_PROMPT из agent-kit (scripts/labeling/label_eot.py) без правок.
 SYSTEM_PROMPT = """# Роль
 Ты — агент-разметчик для задачи end-of-turn (семантический VAD) в телефонных диалогах.
