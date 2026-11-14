@@ -1,0 +1,266 @@
+"""Обучение 3-классового EoT-классификатора на DUSHa-манифесте (схема кита).
+
+GigaAM v3 CTC (заморожен) + LoRA (r16, alpha 32, dropout 0.05) + MLP-голова;
+лосс: cross-entropy (complete/incomplete/backchannel, wait слит с incomplete)
++ 0.3 * CTC по целевой транскрипции сегмента. Чекпойнт — по val macro-F1.
+
+Запуск: uv run python scripts/train_dusha.py [--epochs 15] [--batch 16]
+Выход:  data/eval_results/gigaam_dusha_lora.json;
+        weights/gigaam_eot_dusha_lora_best/model.pt (LoRA + голова).
+"""
+
+import argparse
+import json
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+import torch
+from torch import nn
+from torch.nn import functional as F
+from torch.nn.utils.rnn import pad_sequence
+from torch.utils.data import DataLoader, Dataset
+
+from semantic_vad import metrics
+from semantic_vad.dusha import label_to_index, target_plain_text
+from semantic_vad.gigaam_classifier import (
+    EotClassifier,
+    ctc_frames_loss,
+    ctc_vocab,
+    encode_frames,
+    load_backbone,
+    n_trainable,
+    setup_lora,
+    text_to_ids,
+)
+from semantic_vad.paths import DUSHA_DIR, EVAL_RESULTS_DIR, WEIGHTS_DIR
+from train_gigaam import (
+    autocast_context,
+    freeze_batchnorm,
+    set_seed,
+    warmup_cosine_lambda,
+)
+
+SEED = 42
+N_CLASSES = 3
+
+
+class DushaDataset(Dataset):
+    """Строка манифеста → (волна float32, индекс класса, id-символы CTC-мишени)."""
+
+    def __init__(self, rows: list[dict], root: Path, vocab: list[str]):
+        self.rows = rows
+        self.root = root
+        self.vocab = vocab
+
+    def __len__(self):
+        return len(self.rows)
+
+    def __getitem__(self, index):
+        row = self.rows[index]
+        wav, sr = sf.read(self.root / row["wav"], dtype="float32")
+        if wav.ndim > 1 or sr != 16000:
+            raise ValueError(
+                f"{row['wav']}: ожидалось моно 16 кГц, получено {wav.ndim}x{sr}"
+            )
+        target = torch.tensor(
+            text_to_ids(target_plain_text(row["target"]), self.vocab), dtype=torch.long
+        )
+        return torch.from_numpy(wav), label_to_index(row["label"]), target
+
+
+def collate(items):
+    wavs, ys, targets = zip(*items)
+    lengths = torch.tensor([w.numel() for w in wavs])
+    batch = nn.utils.rnn.pad_sequence(wavs, batch_first=True)
+    target_lens = torch.tensor([t.numel() for t in targets], dtype=torch.long)
+    padded = pad_sequence(targets, batch_first=True, padding_value=0)
+    return batch, lengths, torch.tensor(ys, dtype=torch.long), padded, target_lens
+
+
+def loader_for(rows, root, vocab, args, shuffle: bool) -> DataLoader:
+    return DataLoader(
+        DushaDataset(rows, root, vocab),
+        batch_size=args.batch,
+        shuffle=shuffle,
+        collate_fn=collate,
+        num_workers=4,
+        drop_last=shuffle,
+    )
+
+
+@torch.no_grad()
+def eval_probs(clf, rows, root, vocab, device, args) -> np.ndarray:
+    clf.eval()
+    probs = []
+    for wav, lengths, _, _, _ in loader_for(rows, root, vocab, args, shuffle=False):
+        wav, lengths = wav.to(device), lengths.to(device)
+        with autocast_context(device):
+            logits = clf(wav, lengths)
+        probs.append(logits.float().softmax(-1).cpu())
+    return torch.cat(probs).numpy()
+
+
+def train_lora_ctc(clf, train_rows, val_rows, root, vocab, device, args):
+    setup_lora(clf, r=args.lora_r, alpha=args.lora_alpha, dropout=args.lora_dropout)
+    print("обучаемых параметров:", n_trainable(clf))
+    head_params = list(clf.mlp.parameters())
+    lora_params = [
+        p for n, p in clf.named_parameters() if p.requires_grad and "lora" in n
+    ]
+    optimizer = torch.optim.AdamW(
+        [
+            {"params": head_params, "lr": args.lr_head},
+            {"params": lora_params, "lr": args.lr_lora},
+        ],
+        weight_decay=args.weight_decay,
+    )
+    loader = loader_for(train_rows, root, vocab, args, shuffle=True)
+    total_steps = max(len(loader), 1) * args.epochs
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer, warmup_cosine_lambda(total_steps)
+    )
+    out_dir = WEIGHTS_DIR / "gigaam_eot_dusha_lora_best"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    y_val = np.array([label_to_index(r["label"]) for r in val_rows])
+
+    best_f1, bad_epochs = -1.0, 0
+    history: list[dict] = []
+    for epoch in range(args.epochs):
+        clf.train()
+        freeze_batchnorm(clf)
+        ce_sum = ctc_sum = 0.0
+        for wav, lengths, y, targets, target_lens in loader:
+            wav = wav.to(device)
+            lengths, y, targets, target_lens = (
+                t.to(device) for t in (lengths, y, targets, target_lens)
+            )
+            with autocast_context(device):
+                enc, enc_len = encode_frames(clf, wav, lengths)
+                logits = clf.head_from_frames(enc, enc_len)
+                ce = F.cross_entropy(logits.float(), y)
+                # CTC-ветка (вспомогательный лосс кита) градиентом возвращает
+                # энкодеру акустико-фонетическую привязку; log_probs внутри — fp32
+                ctc = ctc_frames_loss(clf, enc, enc_len, targets, target_lens)
+            loss = ce + args.ctc_weight * ctc
+            optimizer.zero_grad()
+            loss.backward()
+            nn.utils.clip_grad_norm_([*head_params, *lora_params], args.grad_clip)
+            optimizer.step()
+            scheduler.step()
+            ce_sum += ce.item()
+            ctc_sum += ctc.item()
+        probs = eval_probs(clf, val_rows, root, vocab, device, args)
+        m = metrics.multiclass_metrics(probs, y_val, n_classes=N_CLASSES)
+        row = {
+            "epoch": epoch,
+            "ce": ce_sum / max(len(loader), 1),
+            "ctc": ctc_sum / max(len(loader), 1),
+            "val_macro_f1": m["macro_f1"],
+            "val_accuracy": m["accuracy"],
+        }
+        history.append(row)
+        print(
+            f"dusha epoch {epoch}: ce {row['ce']:.4f} ctc {row['ctc']:.4f} "
+            f"val macro-F1 {m['macro_f1']:.4f} acc {m['accuracy']:.4f}"
+        )
+        if m["macro_f1"] > best_f1:
+            best_f1, bad_epochs = m["macro_f1"], 0
+            torch.save(
+                {
+                    "val_macro_f1": best_f1,
+                    "mlp_state": clf.mlp.state_dict(),
+                    "lora_state": {
+                        k: v.detach().cpu()
+                        for k, v in clf.state_dict().items()
+                        if "lora" in k
+                    },
+                },
+                out_dir / "model.pt",
+            )
+        else:
+            bad_epochs += 1
+            if bad_epochs >= args.patience:
+                break
+    best = torch.load(out_dir / "model.pt", weights_only=False)
+    clf.mlp.load_state_dict(best["mlp_state"])
+    clf.load_state_dict(best["lora_state"], strict=False)
+    return best_f1, history
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", type=Path, default=DUSHA_DIR / "manifest.jsonl")
+    parser.add_argument("--root", type=Path, default=DUSHA_DIR)
+    parser.add_argument("--epochs", type=int, default=15)
+    parser.add_argument("--batch", type=int, default=16)
+    parser.add_argument("--lr-head", type=float, default=1e-3)
+    parser.add_argument("--lr-lora", type=float, default=2e-4)
+    parser.add_argument("--weight-decay", type=float, default=1e-2)
+    parser.add_argument("--grad-clip", type=float, default=1.0)
+    parser.add_argument("--lora-r", type=int, default=16)
+    parser.add_argument("--lora-alpha", type=int, default=32)
+    parser.add_argument("--lora-dropout", type=float, default=0.05)
+    parser.add_argument("--ctc-weight", type=float, default=0.3)
+    parser.add_argument("--patience", type=int, default=4)
+    parser.add_argument("--seed", type=int, default=SEED)
+    parser.add_argument(
+        "--device", default="cuda" if torch.cuda.is_available() else "cpu"
+    )
+    args = parser.parse_args()
+
+    set_seed(args.seed)
+    device = torch.device(args.device)
+
+    rows = [
+        json.loads(line)
+        for line in args.manifest.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    train_rows = [r for r in rows if r["split"] == "train"]
+    val_rows = [r for r in rows if r["split"] == "val"]
+    print(
+        f"train {len(train_rows)} {dict(Counter(r['label'] for r in train_rows))}, "
+        f"val {len(val_rows)} {dict(Counter(r['label'] for r in val_rows))}"
+    )
+
+    vocab, _ = ctc_vocab()
+    backbone = load_backbone(device=str(device))
+    clf = EotClassifier(backbone, freeze_backbone=True, n_classes=N_CLASSES).to(device)
+    print(f"обучаемых параметров (старт, до LoRA): {n_trainable(clf)}")
+
+    best_f1, history = train_lora_ctc(
+        clf, train_rows, val_rows, args.root, vocab, device, args
+    )
+    print(f"лучшая val macro-F1: {best_f1:.4f}")
+
+    y_val = np.array([label_to_index(r["label"]) for r in val_rows])
+    probs_val = eval_probs(clf, val_rows, args.root, vocab, device, args)
+    val_metrics = metrics.multiclass_metrics(probs_val, y_val, n_classes=N_CLASSES)
+
+    result = {
+        "model": "gigaam-ctc + LoRA r16 + MLP head (3 класса) + CTC aux 0.3",
+        "config": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
+        "n_trainable": n_trainable(clf),
+        "best_val_macro_f1": best_f1,
+        "history": history,
+        "val": val_metrics,
+        "probs_val": {
+            r["seg_id"]: [float(x) for x in p] for r, p in zip(val_rows, probs_val)
+        },
+    }
+    out_path = EVAL_RESULTS_DIR / "gigaam_dusha_lora.json"
+    out_path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    print(
+        f"val финал: acc {val_metrics['accuracy']:.4f} macro-F1 {val_metrics['macro_f1']:.4f}"
+    )
+    print(
+        "confusion (строки — истина: complete/incomplete/backchannel):",
+        val_metrics["confusion"],
+    )
+    print("сохранено:", out_path)
+
+
+if __name__ == "__main__":
+    main()

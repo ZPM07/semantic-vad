@@ -9,6 +9,7 @@ from semantic_vad.dusha import label_to_index  # noqa: E402
 from semantic_vad.gigaam_classifier import (  # noqa: E402
     EotClassifier,
     ctc_aux_loss,
+    ctc_frames_loss,
     ctc_vocab,
     encode_frames,
     load_backbone,
@@ -117,6 +118,29 @@ class TestCtcBranch:
         target_lens = torch.tensor([1, 0])
         loss = ctc_aux_loss(clf, wav, lens, targets, target_lens)
         assert torch.isfinite(loss)
+
+
+class TestFramesApi:
+    def test_head_from_frames_matches_forward(self, backbone):
+        clf = EotClassifier(backbone, freeze_backbone=True, n_classes=3).eval()
+        wav, lens = torch.randn(1, 24000) * 0.05, torch.tensor([24000])
+        with torch.no_grad():
+            enc, enc_len = encode_frames(clf, wav, lens)
+            by_frames = clf.head_from_frames(enc, enc_len)
+            full = clf(wav, lens)
+        assert (by_frames - full).abs().max() < 1e-6
+
+    def test_ctc_frames_loss_matches_aux(self, backbone):
+        clf = EotClassifier(backbone, freeze_backbone=True, n_classes=3).eval()
+        vocab, _ = ctc_vocab()
+        wav, lens = torch.randn(1, 32000) * 0.05, torch.tensor([32000])
+        ids = text_to_ids("бяка", vocab)
+        targets, tlen = torch.tensor([ids]), torch.tensor([len(ids)])
+        with torch.no_grad():
+            enc, enc_len = encode_frames(clf, wav, lens)
+            a = ctc_frames_loss(clf, enc, enc_len, targets, tlen)
+            b = ctc_aux_loss(clf, wav, lens, targets, tlen)
+        assert torch.allclose(a, b)
 
 
 class TestLabelMapping:

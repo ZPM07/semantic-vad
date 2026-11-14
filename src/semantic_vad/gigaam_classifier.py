@@ -103,18 +103,18 @@ class EotClassifier(nn.Module):
 
     def encode(self, wav: Tensor, length: Tensor) -> Tensor:
         """Волна (B, N) 16 кГц → pooled-вектор (B, 2*D_MODEL)."""
-        enc, enc_len = encode_frames(self, wav, length)
-        steps = torch.arange(enc.shape[1], device=enc.device) < enc_len.unsqueeze(1)
-        mean = (enc * steps.unsqueeze(-1)).sum(1) / enc_len.clamp(min=1).unsqueeze(1)
-        mx = enc.masked_fill(~steps.unsqueeze(-1), -torch.inf).amax(1)
-        return torch.cat([mean, torch.nan_to_num(mx, neginf=0.0)], dim=-1)
+        return pool_frames(*encode_frames(self, wav, length))
 
-    def forward(self, wav: Tensor, length: Tensor) -> Tensor:
-        """Логиты: (B, 1) — complete для бинарной головы; (B, C) — для многоклассовой."""
-        pooled = self.encode(wav, length)
+    def head_from_frames(self, enc: Tensor, enc_len: Tensor) -> Tensor:
+        """Логиты по кадрам энкодера — общий ствол CE и CTC-веток в тренировке."""
+        pooled = pool_frames(enc, enc_len)
         if self.n_classes > 1:
             return self.mlp(pooled)
         return self.head(self.dropout(self.norm(pooled)))
+
+    def forward(self, wav: Tensor, length: Tensor) -> Tensor:
+        """Логиты: (B, 1) — complete для бинарной головы; (B, C) — для многоклассовой."""
+        return self.head_from_frames(*encode_frames(self, wav, length))
 
 
 def encode_frames(
@@ -126,6 +126,14 @@ def encode_frames(
     feats = feats * (frames < feat_len.unsqueeze(1)).unsqueeze(1)
     enc, enc_len = _module(clf.backbone, "encoder")(feats, feat_len)
     return enc.transpose(1, 2), enc_len
+
+
+def pool_frames(enc: Tensor, enc_len: Tensor) -> Tensor:
+    """Маскированный mean+max pooling по кадрам: (B,T,D), (B,) → (B, 2*D)."""
+    steps = torch.arange(enc.shape[1], device=enc.device) < enc_len.unsqueeze(1)
+    mean = (enc * steps.unsqueeze(-1)).sum(1) / enc_len.clamp(min=1).unsqueeze(1)
+    mx = enc.masked_fill(~steps.unsqueeze(-1), -torch.inf).amax(1)
+    return torch.cat([mean, torch.nan_to_num(mx, neginf=0.0)], dim=-1)
 
 
 def ctc_vocab(dirpath: Path | None = None) -> Tuple[list[str], int]:
@@ -142,25 +150,25 @@ def text_to_ids(text: str, vocab: list[str]) -> list[int]:
     return [index[ch] for ch in text.lower() if ch in index]
 
 
-def ctc_aux_loss(
+def ctc_frames_loss(
     clf: EotClassifier,
-    wav: Tensor,
-    length: Tensor,
+    enc: Tensor,
+    enc_len: Tensor,
     targets: Tensor,
     target_lengths: Tensor,
 ) -> Tensor:
-    """CTC-вспомогательный лосс (схема кита): среднее per-sample loss / длина транскрипта.
+    """CTC-вспомогательный лосс по кадрам энкодера (схема кита).
 
-    Пустые транскрипты (target_length=0) в усреднение не входят; при их полном
-    количестве возвращаемый скаляр не имеет градиента — звену надо пропускать снаружи.
+    Среднее per-sample loss / длина транскрипта; пустые транскрипты (target_length=0)
+    в усреднение не входят. При полном их количестве скаляр не имеет градиента —
+    ветке снаружи надо пропускать шаг.
     """
     _, blank = ctc_vocab()
     ctc_loss = nn.CTCLoss(blank=blank, reduction="none", zero_infinity=True)
-    enc, enc_len = encode_frames(clf, wav, length)
     # CTCHead ожидает (B, D, T) и возвращает log-вероятности (B, T, C);
-    # torch.ctc_loss требует (T, N, C) — транслируем оси партии и времени
+    # torch.ctc_loss требует (T, N, C), считаем в fp32 ради численной устойчивости
     head = _module(clf.backbone, "head")
-    log_probs = head(encoder_output=enc.transpose(1, 2)).transpose(0, 1)
+    log_probs = head(encoder_output=enc.transpose(1, 2)).float().transpose(0, 1)
     nonempty = target_lengths > 0
     if not bool(nonempty.any()):
         return log_probs.sum() * 0.0
@@ -171,6 +179,19 @@ def ctc_aux_loss(
         target_lengths[nonempty],
     )
     return (losses / target_lengths[nonempty].clamp(min=1)).mean()
+
+
+def ctc_aux_loss(
+    clf: EotClassifier,
+    wav: Tensor,
+    length: Tensor,
+    targets: Tensor,
+    target_lengths: Tensor,
+) -> Tensor:
+    """ctc_frames_loss через полный прогон волны (B, N) → кадры → CTC."""
+    return ctc_frames_loss(
+        clf, *encode_frames(clf, wav, length), targets, target_lengths
+    )
 
 
 def setup_lora(
