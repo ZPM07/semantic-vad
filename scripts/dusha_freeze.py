@@ -27,6 +27,8 @@ ARTIFACTS = (
     "manifest.jsonl",
     "report.json",
 )
+# датасет v1 для тренировки — 10-часовое подмножество (scripts/dusha_subset.py)
+SUBSET_ARTIFACTS = ("manifest_10h.jsonl", "report_10h.json")
 CODE_PATHS = ("src", "scripts", "tests", "pyproject.toml", "uv.lock")
 
 
@@ -92,8 +94,10 @@ def main() -> None:
         + (", рабочее дерево ИЗМЕНЕНО." if dirty else ", рабочее дерево кода чистое."),
         "",
         "Метки end-of-turn выставлены LLM и детерминированно не воспроизводятся.",
-        "Датасетом для обучения считается `data/dusha/manifest.jsonl` с хешем ниже;",
-        "восстановление остального вывода конвейера воспроизводимо по цепочке версий.",
+        "`manifest.jsonl` — полный пул размеченных сниппетов (~91,5 ч речи);",
+        "датасет v1 для тренировки — 10-часовое подмножество `manifest_10h.jsonl`",
+        "(протокол отбора — в `report_10h.json`); хеши ниже.",
+        "Восстановление остального вывода конвейера воспроизводимо по цепочке версий.",
         "",
         "## Источник",
         "",
@@ -110,7 +114,9 @@ def main() -> None:
         f"- VAD: `uv run scripts/dusha_cut.py`, silero-vad=={metadata.version('silero-vad')}, "
         "prob 0.5, min_silence 200 мс, min_speech 250 мс, pad 30 мс, max 15 с.",
         f"- Разметка: `uv run scripts/dusha_label.py`, модель `{DEFAULT_MODEL}` "
-        f"({BASE_URL}), temperature=0, max_tokens=8000.",
+        f"({BASE_URL}), temperature=0. Первые ~1,4 тыс. сниппетов — с размышлениями "
+        "модели (max_tokens=8000), остальные — с `enable_thinking=false`; контроль "
+        "согласия меток на 1248 сниппетах: 93,2%.",
         f"- SYSTEM_PROMPT sha256: `{hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()}`.",
         f"- Окружение: python {sys.version.split()[0]}, torch {metadata.version('torch')}, "
         f"uv.lock sha256 `{sha256_file(PROJECT_ROOT / 'uv.lock')[:16]}…`.",
@@ -123,6 +129,10 @@ def main() -> None:
     for name in ARTIFACTS:
         p = args.root / name
         digest = sha256_file(p) if p.is_file() else "ОТСУТСТВУЕТ"
+        lines.append(f"| `data/dusha/{name}` | `{digest}` |")
+    for name in SUBSET_ARTIFACTS:
+        p = args.root / name
+        digest = sha256_file(p) if p.is_file() else "не собран (dusha_subset.py)"
         lines.append(f"| `data/dusha/{name}` | `{digest}` |")
     n_wav = count_files("wav16k/*/*.wav", args.root)
     n_seg_wav = count_files("vad_segments/*/*/*/*.wav", args.root)
