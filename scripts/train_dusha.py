@@ -20,7 +20,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 
 from semantic_vad import metrics
 from semantic_vad.dusha import label_to_index, target_plain_text
@@ -80,10 +80,16 @@ def collate(items):
 
 
 def loader_for(rows, root, vocab, args, shuffle: bool) -> DataLoader:
+    sampler = None
+    if shuffle and args.balance_classes:
+        counts = Counter(label_to_index(r["label"]) for r in rows)
+        weights = [1.0 / counts[label_to_index(r["label"])] for r in rows]
+        sampler = WeightedRandomSampler(weights, num_samples=len(weights))
     return DataLoader(
         DushaDataset(rows, root, vocab),
         batch_size=args.batch,
-        shuffle=shuffle,
+        shuffle=sampler is None and shuffle,
+        sampler=sampler,
         collate_fn=collate,
         num_workers=4,
         drop_last=shuffle,
@@ -121,7 +127,7 @@ def train_lora_ctc(clf, train_rows, val_rows, root, vocab, device, args):
     scheduler = torch.optim.lr_scheduler.LambdaLR(
         optimizer, warmup_cosine_lambda(total_steps)
     )
-    out_dir = WEIGHTS_DIR / "gigaam_eot_dusha_lora_best"
+    out_dir = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     y_val = np.array([label_to_index(r["label"]) for r in val_rows])
 
@@ -206,7 +212,24 @@ def main() -> None:
     parser.add_argument("--patience", type=int, default=4)
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument(
+        "--out-dir", type=Path, default=WEIGHTS_DIR / "gigaam_eot_dusha_lora_best"
+    )
+    parser.add_argument(
+        "--out-json", type=Path, default=EVAL_RESULTS_DIR / "gigaam_dusha_lora.json"
+    )
+    parser.add_argument(
+        "--init-checkpoint",
+        type=Path,
+        default=None,
+        help="дообучение с чекпойнта (model.pt претрейна), а не со случайной головы",
+    )
+    parser.add_argument(
         "--device", default="cuda" if torch.cuda.is_available() else "cpu"
+    )
+    parser.add_argument(
+        "--balance-classes",
+        action="store_true",
+        help="уравновесить классы в обучающих батчах (WeightedRandomSampler)",
     )
     args = parser.parse_args()
 
@@ -228,6 +251,13 @@ def main() -> None:
     vocab, _ = ctc_vocab()
     backbone = load_backbone(device=str(device))
     clf = EotClassifier(backbone, freeze_backbone=True, n_classes=N_CLASSES).to(device)
+    if args.init_checkpoint:
+        init = torch.load(args.init_checkpoint, weights_only=False, map_location=device)
+        clf.mlp.load_state_dict(init["mlp_state"])
+        clf.load_state_dict(init["lora_state"], strict=False)
+        print(
+            f"старт с чекпойнта {args.init_checkpoint} (val macro-F1 {init['val_macro_f1']:.4f})"
+        )
     print(f"обучаемых параметров (старт, до LoRA): {n_trainable(clf)}")
 
     best_f1, history = train_lora_ctc(
@@ -241,7 +271,9 @@ def main() -> None:
 
     result = {
         "model": "gigaam-ctc + LoRA r16 + MLP head (3 класса) + CTC aux 0.3",
-        "config": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
+        "config": {
+            k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()
+        },
         "n_trainable": n_trainable(clf),
         "best_val_macro_f1": best_f1,
         "history": history,
@@ -250,7 +282,7 @@ def main() -> None:
             r["seg_id"]: [float(x) for x in p] for r, p in zip(val_rows, probs_val)
         },
     }
-    out_path = EVAL_RESULTS_DIR / "gigaam_dusha_lora.json"
+    out_path = args.out_json
     out_path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     print(
         f"val финал: acc {val_metrics['accuracy']:.4f} macro-F1 {val_metrics['macro_f1']:.4f}"
