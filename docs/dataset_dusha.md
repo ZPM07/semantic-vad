@@ -2,7 +2,7 @@
 
 Разметка завершена: без метки 1 из 170360 — невозобновляемые отказы (дегенерация ответа разметчика, исчерпаны ретраи).
 
-Сгенерировано `2026-11-15 09:02 UTC` скриптом `scripts/dusha_freeze.py` на коммите `0260c9eb0bec357e71bce9814e5fef942bc6d863`, рабочее дерево кода чистое.
+Сгенерировано `2026-11-15 11:47 UTC` скриптом `scripts/dusha_freeze.py` на коммите `589ba6b09a9a7e62eb5b46d3a50f17e218542c86`, рабочее дерево кода чистое.
 
 Метки end-of-turn выставлены LLM и детерминированно не воспроизводятся.
 `manifest.jsonl` — полный пул размеченных сниппетов (~91,5 ч речи);
@@ -18,11 +18,11 @@
 
 ## Цепочка воспроизведения
 
-- Код пайплайна: коммит `0260c9eb0bec357e71bce9814e5fef942bc6d863` (ветка dusha-eot).
+- Код пайплайна: коммит `589ba6b09a9a7e62eb5b46d3a50f17e218542c86` (ветка dusha-eot).
 - Извлечение и ресемплинг: `uv run scripts/dusha_extract.py`.
-- ASR: `uv run scripts/dusha_transcribe.py` через GigaAM (`POST localhost:8080/spt?words=true`, внешний сервис на ml-dev3, версия = его веса на момент прогонов 2026-11-14/15).
+- ASR: `uv run scripts/dusha_transcribe.py` через GigaAM (`POST localhost:8080/spt?words=true`, внешний сервис ASR на внутренней GPU-машине, версия = его веса на момент прогонов 2026-11-14/15).
 - VAD: `uv run scripts/dusha_cut.py`, silero-vad==6.2.3, prob 0.5, min_silence 200 мс, min_speech 250 мс, pad 30 мс, max 15 с.
-- Разметка: `uv run scripts/dusha_label.py`, модель `Qwen3.8-Flash-Next-FP8` (https://closechat.kadnk.ru/api/v1), temperature=0. Первые ~1,4 тыс. сниппетов — с размышлениями модели (max_tokens=8000), остальные — с `enable_thinking=false`; контроль согласия меток на 1248 сниппетах: 93,2%.
+- Разметка: `uv run scripts/dusha_label.py`, модель `Qwen3.8-Flash-Next-FP8` (OpenAI-совместимый LLM-прокси организации, адрес — из CLOSECHAT_BASE_URL), temperature=0. Первые ~1,4 тыс. сниппетов — с размышлениями модели (max_tokens=8000), остальные — с `enable_thinking=false`; контроль согласия меток на 1248 сниппетах: 93,2%. Из этих же меток `scripts/train_dusha.py --label-scheme` строит 3-классовую (wait→incomplete), бинарную complete-vs-rest и 4-классовую схемы головы.
 - SYSTEM_PROMPT sha256: `bf860101c6d26e2b4b59be0158cd02173dd2f1d087786d72116c9fd19d1c23c3`.
 - Окружение: python 3.12.3, torch 2.15.0, uv.lock sha256 `64764a74284bc1a1…`.
 
