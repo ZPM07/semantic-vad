@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Оценка сохранённого чекпойнта EoT-модели на val-части манифеста формата кита.
 
-Чекпойнт — model.pt от train_dusha.py (LoRA + MLP-голова). Метрики: 3-классовые
-(complete/incomplete/backchannel, wait слит с incomplete), как при обучении.
+Чекпойнт — model.pt от train_dusha.py (LoRA + MLP-голова). Размер головы и схема
+меток берутся из самого чекпойнта, чтобы голова и разметка не разошлись.
 
 Запуск: uv run python scripts/eval_checkpoint.py --checkpoint PATH --manifest PATH
         --root PATH [--batch 16] [--out-json PATH] [--device cuda]
@@ -16,9 +16,9 @@ import numpy as np
 import torch
 
 from semantic_vad import metrics
-from semantic_vad.dusha import label_to_index
+from semantic_vad.dusha import LABEL_SCHEMES, LABEL_SCHEME_CLASSES
 from semantic_vad.gigaam_classifier import EotClassifier, ctc_vocab, load_backbone
-from train_dusha import N_CLASSES, eval_probs, load_eot_checkpoint
+from train_dusha import checkpoint_meta, eval_probs, load_eot_checkpoint
 
 
 def main() -> None:
@@ -42,19 +42,24 @@ def main() -> None:
         raise ValueError("в манифесте нет строк split=val")
 
     device = torch.device(args.device)
+    n_classes, scheme = checkpoint_meta(args.checkpoint)
     backbone = load_backbone(device=str(device))
-    clf = EotClassifier(backbone, freeze_backbone=True, n_classes=N_CLASSES).to(device)
+    clf = EotClassifier(backbone, freeze_backbone=True, n_classes=n_classes).to(device)
     load_eot_checkpoint(clf, args.checkpoint, device)
 
     vocab, _ = ctc_vocab()
-    y = np.array([label_to_index(r["label"]) for r in rows])
+    label_of = LABEL_SCHEMES[scheme]
+    y = np.array([label_of(r["label"]) for r in rows])
     probs = eval_probs(clf, rows, args.root, vocab, device, args)
-    m = metrics.multiclass_metrics(probs, y, n_classes=N_CLASSES)
+    m = metrics.multiclass_metrics(probs, y, n_classes=n_classes)
     print(
-        f"{args.checkpoint.name}: val n={len(rows)} acc {m['accuracy']:.4f} "
+        f"{args.checkpoint.name}: val n={len(rows)} схема {scheme} acc {m['accuracy']:.4f} "
         f"macro-F1 {m['macro_f1']:.4f}"
     )
-    print("confusion (истина: complete/incomplete/backchannel):", m["confusion"])
+    print(
+        f"confusion (истина: {', '.join(LABEL_SCHEME_CLASSES[scheme])}):",
+        m["confusion"],
+    )
 
     result = {
         "checkpoint": str(args.checkpoint),

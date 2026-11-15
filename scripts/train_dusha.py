@@ -1,8 +1,10 @@
-"""Обучение 3-классового EoT-классификатора на DUSHa-манифесте (схема кита).
+"""Обучение EoT-классификатора на DUSHa-манифесте (схема кита).
 
 GigaAM v3 CTC (заморожен) + LoRA (r16, alpha 32, dropout 0.05) + MLP-голова;
-лосс: cross-entropy (complete/incomplete/backchannel, wait слит с incomplete)
-+ 0.3 * CTC по целевой транскрипции сегмента. Чекпойнт — по val macro-F1.
+лосс: cross-entropy + 0.3 * CTC по целевой транскрипции сегмента. Чекпойнт —
+по val macro-F1. Схема меток: --label-scheme 3class (кит:
+complete/incomplete/backchannel, wait слит с incomplete) или complete_vs_rest
+(бинарная голова complete против остального).
 
 Запуск: uv run python scripts/train_dusha.py [--epochs 15] [--batch 16]
 Выход:  data/eval_results/gigaam_dusha_lora.json;
@@ -11,6 +13,7 @@ GigaAM v3 CTC (заморожен) + LoRA (r16, alpha 32, dropout 0.05) + MLP-г
 
 import argparse
 import json
+from collections.abc import Callable
 from collections import Counter
 from pathlib import Path
 
@@ -23,7 +26,12 @@ from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 
 from semantic_vad import metrics
-from semantic_vad.dusha import label_to_index, target_plain_text
+from semantic_vad.dusha import (
+    LABEL_ARITY,
+    LABEL_SCHEMES,
+    LABEL_SCHEME_CLASSES,
+    target_plain_text,
+)
 from semantic_vad.gigaam_classifier import (
     EotClassifier,
     ctc_frames_loss,
@@ -43,16 +51,34 @@ from train_gigaam import (
 )
 
 SEED = 42
-N_CLASSES = 3
+SCHEME_BY_ARITY = {arity: scheme for scheme, arity in LABEL_ARITY.items()}
+
+
+def checkpoint_meta(checkpoint: Path) -> tuple[int, str]:
+    """Размер головы и схема меток чекпойнта model.pt.
+
+    У чекпойнтов, сохранённых до появления схемы меток, поля label_scheme нет:
+    размер головы берётся из формы последнего слоя, схема — по арности.
+    """
+    init = torch.load(checkpoint, weights_only=False, map_location="cpu")
+    n_classes = int(init.get("n_classes") or init["mlp_state"]["4.weight"].shape[0])
+    return n_classes, init.get("label_scheme") or SCHEME_BY_ARITY[n_classes]
 
 
 class DushaDataset(Dataset):
     """Строка манифеста → (волна float32, индекс класса, id-символы CTC-мишени)."""
 
-    def __init__(self, rows: list[dict], root: Path, vocab: list[str]):
+    def __init__(
+        self,
+        rows: list[dict],
+        root: Path,
+        vocab: list[str],
+        label_of=LABEL_SCHEMES["3class"],
+    ):
         self.rows = rows
         self.root = root
         self.vocab = vocab
+        self.label_of = label_of
 
     def __len__(self):
         return len(self.rows)
@@ -67,7 +93,7 @@ class DushaDataset(Dataset):
         target = torch.tensor(
             text_to_ids(target_plain_text(row["target"]), self.vocab), dtype=torch.long
         )
-        return torch.from_numpy(wav), label_to_index(row["label"]), target
+        return torch.from_numpy(wav), self.label_of(row["label"]), target
 
 
 def collate(items):
@@ -79,14 +105,20 @@ def collate(items):
     return batch, lengths, torch.tensor(ys, dtype=torch.long), padded, target_lens
 
 
+def label_fn(args) -> Callable[[str], int]:
+    """Метка манифеста → индекс головы для схемы из args."""
+    return LABEL_SCHEMES[args.label_scheme]
+
+
 def loader_for(rows, root, vocab, args, shuffle: bool) -> DataLoader:
+    label_of = label_fn(args)
     sampler = None
     if shuffle and args.balance_classes:
-        counts = Counter(label_to_index(r["label"]) for r in rows)
-        weights = [1.0 / counts[label_to_index(r["label"])] for r in rows]
+        counts = Counter(label_of(r["label"]) for r in rows)
+        weights = [1.0 / counts[label_of(r["label"])] for r in rows]
         sampler = WeightedRandomSampler(weights, num_samples=len(weights))
     return DataLoader(
-        DushaDataset(rows, root, vocab),
+        DushaDataset(rows, root, vocab, label_of),
         batch_size=args.batch,
         shuffle=sampler is None and shuffle,
         sampler=sampler,
@@ -149,7 +181,8 @@ def train_lora_ctc(clf, train_rows, val_rows, root, vocab, device, args):
     )
     out_dir = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
-    y_val = np.array([label_to_index(r["label"]) for r in val_rows])
+    label_of = label_fn(args)
+    y_val = np.array([label_of(r["label"]) for r in val_rows])
 
     best_f1, bad_epochs = -1.0, 0
     history: list[dict] = []
@@ -199,6 +232,8 @@ def train_lora_ctc(clf, train_rows, val_rows, root, vocab, device, args):
             torch.save(
                 {
                     "val_macro_f1": best_f1,
+                    "label_scheme": args.label_scheme,
+                    "n_classes": args.n_classes,
                     "mlp_state": clf.mlp.state_dict(),
                     "lora_state": {
                         k: v.detach().cpu()
@@ -233,10 +268,11 @@ def main() -> None:
     parser.add_argument("--lora-dropout", type=float, default=0.05)
     parser.add_argument("--ctc-weight", type=float, default=0.3)
     parser.add_argument(
-        "--n-classes",
-        type=int,
-        default=N_CLASSES,
-        help="размер головы: 3 (кит) или 2 (бинарная задача, метки complete/incomplete)",
+        "--label-scheme",
+        choices=sorted(LABEL_ARITY),
+        default="3class",
+        help="3class — контракт кита (3 класса); "
+        "complete_vs_rest — бинарная голова complete против остального (2 класса)",
     )
     parser.add_argument("--patience", type=int, default=4)
     parser.add_argument("--seed", type=int, default=SEED)
@@ -261,6 +297,9 @@ def main() -> None:
         help="уравновесить классы в обучающих батчах (WeightedRandomSampler)",
     )
     args = parser.parse_args()
+    # Размер головы задаётся схемой меток — отдельного флага нет, чтобы голову
+    # нельзя было рассогласовать с разметкой.
+    args.n_classes = LABEL_ARITY[args.label_scheme]
 
     set_seed(args.seed)
     device = torch.device(args.device)
@@ -296,7 +335,8 @@ def main() -> None:
     )
     print(f"лучшая val macro-F1: {best_f1:.4f}")
 
-    y_val = np.array([label_to_index(r["label"]) for r in val_rows])
+    label_of = label_fn(args)
+    y_val = np.array([label_of(r["label"]) for r in val_rows])
     probs_val = eval_probs(clf, val_rows, args.root, vocab, device, args)
     val_metrics = metrics.multiclass_metrics(probs_val, y_val, n_classes=args.n_classes)
 
@@ -322,7 +362,7 @@ def main() -> None:
         f"val финал: acc {val_metrics['accuracy']:.4f} macro-F1 {val_metrics['macro_f1']:.4f}"
     )
     print(
-        "confusion (строки — истина: complete/incomplete/backchannel):",
+        f"confusion (строки — истина: {', '.join(LABEL_SCHEME_CLASSES[args.label_scheme])}):",
         val_metrics["confusion"],
     )
     print("сохранено:", out_path)

@@ -16,6 +16,9 @@ CLASSES = ("complete", "incomplete", "backchannel", "wait")
 # Индексы классов для 3-классовой головы; wait сливается с incomplete (решение кита).
 LABEL_INDEX = {"complete": 0, "incomplete": 1, "backchannel": 2, "wait": 1}
 
+# Бинарная голова complete-vs-rest: complete против всех прочих меток.
+BINARY_LABEL_INDEX = {"complete": 0, "incomplete": 1, "backchannel": 1, "wait": 1}
+
 _TARGET_PREFIX_RE = re.compile(r"^\[[^\]]*\]\s*")
 
 
@@ -25,6 +28,42 @@ def label_to_index(label: str) -> int:
         return LABEL_INDEX[label]
     except KeyError:
         raise ValueError(f"неизвестная метка: {label}") from None
+
+
+def binary_label_to_index(label: str) -> int:
+    """Метка манифеста → индекс бинарной головы (complete против остального)."""
+    try:
+        return BINARY_LABEL_INDEX[label]
+    except KeyError:
+        raise ValueError(f"неизвестная метка: {label}") from None
+
+
+# 4-классовая голова: wait отдельным классом (валидация цены его слияния).
+FOUR_LABEL_INDEX = {"complete": 0, "incomplete": 1, "backchannel": 2, "wait": 3}
+
+
+def four_label_to_index(label: str) -> int:
+    """Метка манифеста → индекс 4-классовой головы (все метки своими классами)."""
+    try:
+        return FOUR_LABEL_INDEX[label]
+    except KeyError:
+        raise ValueError(f"неизвестная метка: {label}") from None
+
+
+# Схемы головы: метка манифеста → индекс класса, и арность каждой схемы.
+LABEL_SCHEMES = {
+    "3class": label_to_index,
+    "complete_vs_rest": binary_label_to_index,
+    "4class": four_label_to_index,
+}
+LABEL_ARITY = {"3class": 3, "complete_vs_rest": 2, "4class": 4}
+
+# Названия классов головы по схемам — для подписей confusion matrix.
+LABEL_SCHEME_CLASSES = {
+    "3class": ("complete", "incomplete", "backchannel"),
+    "complete_vs_rest": ("complete", "not_complete"),
+    "4class": CLASSES,
+}
 
 
 def target_plain_text(target: str) -> str:

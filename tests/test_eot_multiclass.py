@@ -1,11 +1,19 @@
-"""Тесты многоклассовой головы (3 класса + CTC-ветка) для обучения на DUSHa-манифесте."""
+"""Тесты голов (3 класса + CTC-ветка и бинарная complete-vs-rest) на DUSHa-манифесте."""
 
 import pytest
 import torch
 
 pytest.importorskip("torch")
 
-from semantic_vad.dusha import label_to_index  # noqa: E402
+from semantic_vad.dusha import (  # noqa: E402
+    CLASSES,
+    LABEL_ARITY,
+    LABEL_SCHEMES,
+    LABEL_SCHEME_CLASSES,
+    binary_label_to_index,
+    four_label_to_index,
+    label_to_index,
+)
 from semantic_vad.gigaam_classifier import (  # noqa: E402
     EotClassifier,
     ctc_aux_loss,
@@ -153,6 +161,42 @@ class TestLabelMapping:
     def test_unknown_raises(self):
         with pytest.raises(ValueError):
             label_to_index("partial")
+
+
+class TestBinaryLabelMapping:
+    def test_four_to_two(self):
+        assert binary_label_to_index("complete") == 0
+        assert binary_label_to_index("incomplete") == 1
+        assert binary_label_to_index("backchannel") == 1
+        assert binary_label_to_index("wait") == 1
+
+    def test_unknown_raises(self):
+        with pytest.raises(ValueError):
+            binary_label_to_index("partial")
+
+
+class TestFourClassLabelMapping:
+    def test_wait_is_its_own_class(self):
+        assert four_label_to_index("complete") == 0
+        assert four_label_to_index("incomplete") == 1
+        assert four_label_to_index("backchannel") == 2
+        assert four_label_to_index("wait") == 3
+
+    def test_unknown_raises(self):
+        with pytest.raises(ValueError):
+            four_label_to_index("partial")
+
+
+class TestLabelSchemes:
+    def test_every_scheme_fits_its_arity(self):
+        for scheme, label_of in LABEL_SCHEMES.items():
+            arity = LABEL_ARITY[scheme]
+            indices = {label_of(label) for label in CLASSES}
+            assert indices == set(range(arity)), (scheme, indices)
+            assert len(LABEL_SCHEME_CLASSES[scheme]) == arity
+
+    def test_3class_merges_wait_with_incomplete(self):
+        assert LABEL_SCHEMES["3class"]("wait") == LABEL_SCHEMES["3class"]("incomplete")
 
     def test_target_plain_text_strips_prefix(self):
         from semantic_vad.dusha import target_plain_text
