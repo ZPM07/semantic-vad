@@ -76,7 +76,7 @@ def main() -> None:
     args = parser.parse_args()
 
     # скрипт лежит в scripts/ (он в sys.path при запуске по пути) — модель берём оттуда
-    from dusha_label import BASE_URL, DEFAULT_MODEL
+    from dusha_label import DEFAULT_MODEL
 
     from_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     head = git("rev-parse", "HEAD")
@@ -122,13 +122,16 @@ def main() -> None:
         f"- Код пайплайна: коммит `{head}` (ветка dusha-eot).",
         "- Извлечение и ресемплинг: `uv run scripts/dusha_extract.py`.",
         "- ASR: `uv run scripts/dusha_transcribe.py` через GigaAM (`POST localhost:8080/spt?words=true`, "
-        "внешний сервис на ml-dev3, версия = его веса на момент прогонов 2026-11-14/15).",
+        "внешний сервис ASR на внутренней GPU-машине, версия = его веса на момент прогонов 2026-11-14/15).",
         f"- VAD: `uv run scripts/dusha_cut.py`, silero-vad=={metadata.version('silero-vad')}, "
         "prob 0.5, min_silence 200 мс, min_speech 250 мс, pad 30 мс, max 15 с.",
         f"- Разметка: `uv run scripts/dusha_label.py`, модель `{DEFAULT_MODEL}` "
-        f"({BASE_URL}), temperature=0. Первые ~1,4 тыс. сниппетов — с размышлениями "
+        "(OpenAI-совместимый LLM-прокси организации, адрес — из CLOSECHAT_BASE_URL), "
+        "temperature=0. Первые ~1,4 тыс. сниппетов — с размышлениями "
         "модели (max_tokens=8000), остальные — с `enable_thinking=false`; контроль "
-        "согласия меток на 1248 сниппетах: 93,2%.",
+        "согласия меток на 1248 сниппетах: 93,2%. Из этих же меток "
+        "`scripts/train_dusha.py --label-scheme` строит 3-классовую (wait→incomplete), "
+        "бинарную complete-vs-rest и 4-классовую схемы головы.",
         f"- SYSTEM_PROMPT sha256: `{hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()}`.",
         f"- Окружение: python {sys.version.split()[0]}, torch {metadata.version('torch')}, "
         f"uv.lock sha256 `{sha256_file(PROJECT_ROOT / 'uv.lock')[:16]}…`.",

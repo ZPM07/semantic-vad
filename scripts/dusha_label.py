@@ -24,7 +24,9 @@ from openai import AsyncOpenAI
 from semantic_vad.dusha import SYSTEM_PROMPT, build_user_message, parse_label_response
 from semantic_vad.paths import DUSHA_DIR
 
-BASE_URL = os.environ.get("CLOSECHAT_BASE_URL", "https://closechat.kadnk.ru/api/v1")
+# OpenAI-совместимый LLM-прокси организации: адрес задаётся окружением,
+# в публичном репозитории его нет.
+BASE_URL = os.environ.get("CLOSECHAT_BASE_URL", "")
 DEFAULT_MODEL = "Qwen3.8-Flash-Next-FP8"
 
 
@@ -200,6 +202,12 @@ def main() -> None:
         "ответ ~16 токенов вместо ~5k, быстрее на порядок",
     )
     args = p.parse_args()
+
+    if not BASE_URL:
+        raise SystemExit(
+            "адрес LLM-прокси не задан: укажите CLOSECHAT_BASE_URL "
+            "(OpenAI-совместимый базовый путь /api/v1)"
+        )
 
     input_path = args.input or DUSHA_DIR / "snippets_all.jsonl"
     output_path = args.output or DUSHA_DIR / "labels_all.jsonl"
