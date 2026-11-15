@@ -18,7 +18,7 @@ import torch
 from semantic_vad import metrics
 from semantic_vad.dusha import label_to_index
 from semantic_vad.gigaam_classifier import EotClassifier, ctc_vocab, load_backbone
-from train_dusha import N_CLASSES, eval_probs
+from train_dusha import N_CLASSES, eval_probs, load_eot_checkpoint
 
 
 def main() -> None:
@@ -44,9 +44,7 @@ def main() -> None:
     device = torch.device(args.device)
     backbone = load_backbone(device=str(device))
     clf = EotClassifier(backbone, freeze_backbone=True, n_classes=N_CLASSES).to(device)
-    init = torch.load(args.checkpoint, weights_only=False, map_location=device)
-    clf.mlp.load_state_dict(init["mlp_state"])
-    clf.load_state_dict(init["lora_state"], strict=False)
+    load_eot_checkpoint(clf, args.checkpoint, device)
 
     vocab, _ = ctc_vocab()
     y = np.array([label_to_index(r["label"]) for r in rows])

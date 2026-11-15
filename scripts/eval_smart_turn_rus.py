@@ -19,6 +19,7 @@ from torch.nn.utils.rnn import pad_sequence
 
 from semantic_vad import data, metrics
 from semantic_vad.gigaam_classifier import EotClassifier, load_backbone
+from train_dusha import load_eot_checkpoint
 from semantic_vad.paths import EVAL_RESULTS_DIR, SMART_TURN_TEST_RUS_DIR
 
 BATCH = 32
@@ -38,18 +39,22 @@ def predict_complete(clf, wavs: list[np.ndarray], device: torch.device) -> np.nd
     return scores
 
 
-def load_clf(checkpoint: Path, device: torch.device) -> EotClassifier:
+def load_clf(checkpoint: Path, device: torch.device, n_classes: int) -> EotClassifier:
     backbone = load_backbone(device=str(device))
-    clf = EotClassifier(backbone, freeze_backbone=True, n_classes=3).to(device)
-    init = torch.load(checkpoint, weights_only=False, map_location=device)
-    clf.mlp.load_state_dict(init["mlp_state"])
-    clf.load_state_dict(init["lora_state"], strict=False)
+    clf = EotClassifier(backbone, freeze_backbone=True, n_classes=n_classes).to(device)
+    load_eot_checkpoint(clf, checkpoint, device)
     return clf
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, action="append", required=True)
+    parser.add_argument(
+        "--n-classes",
+        type=int,
+        default=3,
+        help="размер головы чекпойнта: 3 (кит) или 2 (бинарный эксперимент)",
+    )
     parser.add_argument(
         "--device", default="cuda" if torch.cuda.is_available() else "cpu"
     )
@@ -68,7 +73,7 @@ def main() -> None:
 
     results = {}
     for ckpt in args.checkpoint:
-        clf = load_clf(ckpt, device)
+        clf = load_clf(ckpt, device, args.n_classes)
         probs = predict_complete(clf, wavs, device)
         results[ckpt.parent.name] = metrics.binary_metrics(probs, y, 0.5)
         m = results[ckpt.parent.name]

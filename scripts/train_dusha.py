@@ -96,6 +96,25 @@ def loader_for(rows, root, vocab, args, shuffle: bool) -> DataLoader:
     )
 
 
+def load_eot_checkpoint(
+    clf, checkpoint: Path, device: torch.device, lora_r: int = 16, lora_alpha: int = 32
+) -> dict:
+    """Загружает model.pt (head + LoRA) в.clf.
+
+    LoRA-ключи чекпойнта существуют только после инъекции адаптеров, поэтому
+    инъекция выполняется ДО загрузки; соответствие ключей проверяется — молча
+    потерянный strict=False адаптер обесценивает любую оценку.
+    """
+    init = torch.load(checkpoint, weights_only=False, map_location=device)
+    setup_lora(clf, r=lora_r, alpha=lora_alpha, dropout=0.0)
+    clf.mlp.load_state_dict(init["mlp_state"])
+    result = clf.load_state_dict(init["lora_state"], strict=False)
+    bad = [k for k in (*result.missing_keys, *result.unexpected_keys) if "lora" in k]
+    if bad:
+        raise ValueError(f"LoRA-адаптер не загрузился целиком: {bad[:3]} ...")
+    return init
+
+
 @torch.no_grad()
 def eval_probs(clf, rows, root, vocab, device, args) -> np.ndarray:
     clf.eval()
@@ -109,7 +128,8 @@ def eval_probs(clf, rows, root, vocab, device, args) -> np.ndarray:
 
 
 def train_lora_ctc(clf, train_rows, val_rows, root, vocab, device, args):
-    setup_lora(clf, r=args.lora_r, alpha=args.lora_alpha, dropout=args.lora_dropout)
+    if not any("lora" in name for name, _ in clf.named_parameters()):
+        setup_lora(clf, r=args.lora_r, alpha=args.lora_alpha, dropout=args.lora_dropout)
     print("обучаемых параметров:", n_trainable(clf))
     head_params = list(clf.mlp.parameters())
     lora_params = [
@@ -146,9 +166,12 @@ def train_lora_ctc(clf, train_rows, val_rows, root, vocab, device, args):
                 enc, enc_len = encode_frames(clf, wav, lengths)
                 logits = clf.head_from_frames(enc, enc_len)
                 ce = F.cross_entropy(logits.float(), y)
-                # CTC-ветка (вспомогательный лосс кита) градиентом возвращает
-                # энкодеру акустико-фонетическую привязку; log_probs внутри — fp32
-                ctc = ctc_frames_loss(clf, enc, enc_len, targets, target_lens)
+                if args.ctc_weight:
+                    # CTC-ветка (вспомогательный лосс кита) градиентом возвращает
+                    # энкодеру акустико-фонетическую привязку; log_probs внутри — fp32
+                    ctc = ctc_frames_loss(clf, enc, enc_len, targets, target_lens)
+                else:
+                    ctc = ce.new_zeros(())
             loss = ce + args.ctc_weight * ctc
             optimizer.zero_grad()
             loss.backward()
@@ -158,7 +181,7 @@ def train_lora_ctc(clf, train_rows, val_rows, root, vocab, device, args):
             ce_sum += ce.item()
             ctc_sum += ctc.item()
         probs = eval_probs(clf, val_rows, root, vocab, device, args)
-        m = metrics.multiclass_metrics(probs, y_val, n_classes=N_CLASSES)
+        m = metrics.multiclass_metrics(probs, y_val, n_classes=args.n_classes)
         row = {
             "epoch": epoch,
             "ce": ce_sum / max(len(loader), 1),
@@ -209,6 +232,12 @@ def main() -> None:
     parser.add_argument("--lora-alpha", type=int, default=32)
     parser.add_argument("--lora-dropout", type=float, default=0.05)
     parser.add_argument("--ctc-weight", type=float, default=0.3)
+    parser.add_argument(
+        "--n-classes",
+        type=int,
+        default=N_CLASSES,
+        help="размер головы: 3 (кит) или 2 (бинарная задача, метки complete/incomplete)",
+    )
     parser.add_argument("--patience", type=int, default=4)
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument(
@@ -250,15 +279,17 @@ def main() -> None:
 
     vocab, _ = ctc_vocab()
     backbone = load_backbone(device=str(device))
-    clf = EotClassifier(backbone, freeze_backbone=True, n_classes=N_CLASSES).to(device)
+    clf = EotClassifier(backbone, freeze_backbone=True, n_classes=args.n_classes).to(
+        device
+    )
     if args.init_checkpoint:
-        init = torch.load(args.init_checkpoint, weights_only=False, map_location=device)
-        clf.mlp.load_state_dict(init["mlp_state"])
-        clf.load_state_dict(init["lora_state"], strict=False)
+        init = load_eot_checkpoint(
+            clf, args.init_checkpoint, device, args.lora_r, args.lora_alpha
+        )
         print(
             f"старт с чекпойнта {args.init_checkpoint} (val macro-F1 {init['val_macro_f1']:.4f})"
         )
-    print(f"обучаемых параметров (старт, до LoRA): {n_trainable(clf)}")
+    print(f"обучаемых параметров (до обучения): {n_trainable(clf)}")
 
     best_f1, history = train_lora_ctc(
         clf, train_rows, val_rows, args.root, vocab, device, args
@@ -267,10 +298,13 @@ def main() -> None:
 
     y_val = np.array([label_to_index(r["label"]) for r in val_rows])
     probs_val = eval_probs(clf, val_rows, args.root, vocab, device, args)
-    val_metrics = metrics.multiclass_metrics(probs_val, y_val, n_classes=N_CLASSES)
+    val_metrics = metrics.multiclass_metrics(probs_val, y_val, n_classes=args.n_classes)
 
     result = {
-        "model": "gigaam-ctc + LoRA r16 + MLP head (3 класса) + CTC aux 0.3",
+        "model": (
+            f"gigaam-ctc + LoRA r16 + MLP head ({args.n_classes} класса) "
+            f"+ CTC aux {args.ctc_weight}"
+        ),
         "config": {
             k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()
         },
