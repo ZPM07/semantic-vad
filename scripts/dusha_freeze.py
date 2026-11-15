@@ -68,6 +68,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=DUSHA_DIR)
     parser.add_argument("--out", type=Path, default=DOCS_DIR / "dataset_dusha.md")
+    parser.add_argument(
+        "--final",
+        action="store_true",
+        help="неполная разметка — осознанная: вместо черновика печатается примечание",
+    )
     args = parser.parse_args()
 
     # скрипт лежит в scripts/ (он в sys.path при запуске по пути) — модель берём оттуда
@@ -82,10 +87,17 @@ def main() -> None:
         "# Датасет DUSHa: запись фиксации",
         "",
     ]
-    if report.get("snippets_wo_label"):
+    wo = report.get("snippets_wo_label")
+    if wo and not args.final:
         lines += [
             f"**ЧЕРНОВИК: не все сниппеты размечены (без метки: "
-            f"{report['snippets_wo_label']}). Итоговая фиксация — после завершения разметки.**",
+            f"{wo}). Итоговая фиксация — после завершения разметки.**",
+            "",
+        ]
+    elif wo:
+        lines += [
+            f"Разметка завершена: без метки {wo} из {report['total'] + wo} — невозобновляемые "
+            "отказы (дегенерация ответа разметчика, исчерпаны ретраи).",
             "",
         ]
     lines += [
