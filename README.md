@@ -13,17 +13,19 @@
 
 **Трек 1 — бенчмарк Smart Turn v3.2, русская подвыборка (есть previous art).**
 В нативном протоколе бенчмарка (окно последних 8 с, порог 0,5) схема
-«GigaAM v3 CTC + LoRA r16» даёт accuracy 0,9625 / F1 0,9648 / ROC AUC 0,9885 против
-опубликованного best-for-rus 0,9441 / 0,947 (наш прокат модели — 0,9441, таблицы
-воспроизведены). Спаренный бутстреп: Δacc +1,86 п.п. [+0,75; +3,00], ΔF1 +1,13
+«GigaAM v3 CTC + LoRA r16» (бинарная голова BCE — транскриптов в бенчмарке нет)
+даёт accuracy 0,9625 / F1 0,9648 / ROC AUC 0,9885 против опубликованного
+best-for-rus 0,9441 / 0,947 (числа — таблица бенчмарков карточки модели
+`pipecat-ai/smart-turn-v3`; наш прокат модели — 0,9441, таблицы воспроизведены).
+Спаренный бутстреп: Δacc +1,86 п.п. [+0,75; +3,00], ΔF1 +1,13
 [+0,50; +1,84] — ДИ исключают ноль. Это превышение опубликованного результата на
 датасете с previous art.
 
-**Трек 2 — наша разметка (DUSHa 10 ч + живая телефония ~3,5 ч).**
+**Трек 2 — наша разметка (DUSHa 10 ч + живая телефония 2,3 ч речи, 23 звонка).**
 Бинарная задача complete-vs-rest в формате бенчмарка. Наша аудио-модель значимо
-сильнее zero-shot Smart Turn v3.2: на val DUSHa Δacc +26,6 п.п. [+23,6; +29,6],
-ΔAUC +25,5 [+22,5; +28,6]; на живой телефонии через доменный мост Δacc +28,6
-[+22,5; +34,6], ΔAUC +10,5 [+4,8; +16,1]. Базлайн тишины (продакшн-порог 0,3 с) —
+сильнее zero-shot Smart Turn v3.2 (протокол полного аудио): на val DUSHa
+Δacc +26,5 п.п. [+23,5; +29,6], ΔAUC +25,5 [+22,5; +28,6]; на живой телефонии
+через доменный мост Δacc +28,1 [+22,1; +34,1], ΔAUC +10,1 [+4,5; +15,8]. Базлайн тишины (продакшн-порог 0,3 с) —
 на уровне случайного (AUC 0,52–0,53): задача действительно семантическая.
 Оговорки: метки поставлены LLM и человеком не проверены; текстовый каскад
 ASR→LLM сильнее аудио, но это завышенная верхняя граница (разметчик и каскад —
@@ -33,8 +35,9 @@ ASR→LLM сильнее аудио, но это завышенная верхн
 
 Основная линия — дообучение **GigaAM v3 CTC** (акустический backbone, независим
 от ошибок ASR): замороженный энкодер + LoRA r16 α32 во всех Linear энкодера +
-MLP-голова, лосс CE + 0.3·CTC (вспомогательная распознавательная ветка), best
-epoch по val macro-F1, seed 42. Схема доклада К. Бородина. Recipe: претрейн на
+MLP-голова, лосс CE + 0.3·CTC (вспомогательная распознавательная ветка; в
+треке 1 — BCE, транскриптов в бенчмарке нет), best epoch по val macro-F1,
+seed 42. Схема доклада К. Бородина. Recipe: претрейн на
 DUSHa → доменный мост на живых звонках.
 
 Конкуренты и базлайны: Smart Turn v3.2 (zero-shot), линейная проба, базлайн
@@ -46,7 +49,7 @@ DUSHa → доменный мост на живых звонках.
 |---|---|---|---|
 | Smart Turn v3.2 rus (`pipecat-ai/smart-turn-data-v3.2-*`) | бенчмарк end-of-turn, русская подвыборка (100 % TTS-синтетика) | 12 966 train / 1 468 test | CC BY 4.0 |
 | DUSHa (`xbgoose/dusha`) | acted-диалоги 16 кГц; наша LLM-разметка end-of-turn | 170 359 меток, обучающее подмножество 10 ч | открытая (HF-зеркало) |
-| DataHive ru sample, InfoBayAI sample | живые VoIP/телефонные звонки 8 кГц, доменный мост | ~3,5 ч | открытые семплы вендоров |
+| DataHive ru sample, InfoBayAI sample | живые VoIP/телефонные звонки 8 кГц, доменный мост | 2,3 ч речи, 23 звонка | демо-записи вендоров; лицензия на перераспространение не заявлена |
 
 Русского публичного бенчмарка end-of-turn с человеческой разметкой не
 существует — наша разметка телефонных данных сама по себе вклад. Фиксация
@@ -65,29 +68,45 @@ uv run python scripts/download_data.py train
 uv run python scripts/download_weights.py smart-turn
 uv run python scripts/download_weights.py gigaam-ctc
 
-# трек 1
+# трек 1 (прогон Б): аудит+сплиты → базлайн ONNX → LoRA → оценка
 uv run python scripts/prepare_splits.py           # аудит + сплиты (seed 42)
 uv run python scripts/eval_smart_turn.py          # базлайн ONNX
 uv run python scripts/train_gigaam.py --mode lora # LoRA, 1× RTX 4090 ~10 мин
-uv run python scripts/eval_smart_turn_rus.py
+uv run python scripts/eval_smart_turn_rus.py \
+  --checkpoint weights/gigaam_eot_lora_best/model.pt --n-classes 2
 
-# трек 2
+# трек 1 (прогон А, заголовочный): crc32-сплит, бинарная голова без CTC-ветви
+uv run python scripts/smart_turn_prepare.py
+uv run python scripts/train_dusha.py \
+  --manifest data/smart_turn_rus_train/manifest.jsonl --root data/smart_turn_rus_train \
+  --label-scheme complete_vs_rest --ctc-weight 0 \
+  --out-dir weights/gigaam_smart_turn_lora_best
+
+# трек 2: претрейн на DUSHa → доменный мост → сводное сравнение с бутстрепами
 uv run python scripts/train_dusha.py --manifest data/dusha/manifest_10h.jsonl \
-  --root data/dusha --label-scheme complete_vs_rest
+  --root data/dusha --label-scheme complete_vs_rest \
+  --out-dir weights/gigaam_eot_binary_dusha_lora_best
+uv run python scripts/train_dusha.py --manifest data/domain_demo/manifest.jsonl \
+  --root data/domain_demo \
+  --init-checkpoint weights/gigaam_eot_binary_dusha_lora_best/model.pt \
+  --label-scheme complete_vs_rest --balance-classes \
+  --out-dir weights/gigaam_eot_binary_domain_lora_v2_best
 uv run python scripts/compare_sota_our_data.py --dataset {domain,dusha}
 
 uv run --with pytest pytest tests/
 ```
 
 Данные и веса в git не входят (`data/`, `weights/` в .gitignore); артефакты
-оценок зафиксированы в `docs/eval_results/` и `data/release/manifest.json`.
+оценок зафиксированы в `docs/eval_results/`; релизный манифест датасетов —
+`docs/release_manifest.md` (регенерируется `scripts/release_manifest.py`).
 
 ## Структура репозитория
 
 ```
 docs/            # отчёты: эксперименты, датасеты, оценки; PDF отчётов и статьи
 scripts/         # загрузка данных/весов, разметка, обучение, оценка, фиксация
-src/semantic_vad/# пакет: модели, датасеты, базлайны, просодия, пути
+src/semantic_vad/# пакет: модели, датасеты, базлайны, пути
+                      (просодические признаки — в ветке gigaam-smartturn-prosody)
 tests/           # unit-тесты загрузчиков и базлайнов
 report.pdf       # итоговый отчёт по проекту
 ```
