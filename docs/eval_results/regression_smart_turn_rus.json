@@ -1,0 +1,38 @@
+{
+ "gigaam_eot_dusha_lora_best": {
+  "threshold": 0.5,
+  "accuracy": 0.7132152588555858,
+  "f1_complete": 0.7690619857377948,
+  "precision_complete": 0.6663498098859315,
+  "recall_complete": 0.9092088197146563,
+  "roc_auc": 0.8173420644712284,
+  "pr_auc": 0.8214728759747308
+ },
+ "gigaam_eot_domain_lora_best": {
+  "threshold": 0.5,
+  "accuracy": 0.6130790190735694,
+  "f1_complete": 0.4453125,
+  "precision_complete": 0.9011857707509882,
+  "recall_complete": 0.29571984435797666,
+  "roc_auc": 0.8275823568489749,
+  "pr_auc": 0.8293485115043744
+ },
+ "gigaam_eot_domain_lora_v2_best": {
+  "threshold": 0.5,
+  "accuracy": 0.7268392370572208,
+  "f1_complete": 0.6991747936984246,
+  "precision_complete": 0.8291814946619217,
+  "recall_complete": 0.6044098573281452,
+  "roc_auc": 0.8327313463109454,
+  "pr_auc": 0.8375492232568762
+ },
+ "baseline_smart_turn_v3.2": {
+  "threshold": 0.5,
+  "accuracy": 0.9332425068119891,
+  "f1_complete": 0.9377382465057179,
+  "precision_complete": 0.9190535491905355,
+  "recall_complete": 0.9571984435797666,
+  "roc_auc": 0.9739396375424043,
+  "pr_auc": 0.9691215888557835
+ }
+}
