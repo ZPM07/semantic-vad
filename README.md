@@ -1,0 +1,95 @@
+# Semantic VAD: семантический детектор конца реплики для русской телефонии
+
+Учебный исследовательский проект: замена «акустический VAD + порог тишины» моделью,
+которая по аудио решает, закончил ли говорящий мысль. Задача — русская телефония
+8 кГц; 4 класса: `complete` / `incomplete` / `backchannel` / `wait`.
+
+Полный отчёт: [`report.pdf`](report.pdf). Карта экспериментов:
+[`docs/experiments.md`](docs/experiments.md); детальные отчёты —
+[`docs/eval_binary_rus.md`](docs/eval_binary_rus.md) (трек 1) и
+[`docs/eval_dusha.md`](docs/eval_dusha.md) (трек 2).
+
+## Результаты (кратко)
+
+**Трек 1 — бенчмарк Smart Turn v3.2, русская подвыборка (есть previous art).**
+В нативном протоколе бенчмарка (окно последних 8 с, порог 0,5) схема
+«GigaAM v3 CTC + LoRA r16» даёт accuracy 0,9625 / F1 0,9648 / ROC AUC 0,9885 против
+опубликованного best-for-rus 0,9441 / 0,947 (наш прокат модели — 0,9441, таблицы
+воспроизведены). Спаренный бутстреп: Δacc +1,86 п.п. [+0,75; +3,00], ΔF1 +1,13
+[+0,50; +1,84] — ДИ исключают ноль. Это превышение опубликованного результата на
+датасете с previous art.
+
+**Трек 2 — наша разметка (DUSHa 10 ч + живая телефония ~3,5 ч).**
+Бинарная задача complete-vs-rest в формате бенчмарка. Наша аудио-модель значимо
+сильнее zero-shot Smart Turn v3.2: на val DUSHa Δacc +26,6 п.п. [+23,6; +29,6],
+ΔAUC +25,5 [+22,5; +28,6]; на живой телефонии через доменный мост Δacc +28,6
+[+22,5; +34,6], ΔAUC +10,5 [+4,8; +16,1]. Базлайн тишины (продакшн-порог 0,3 с) —
+на уровне случайного (AUC 0,52–0,53): задача действительно семантическая.
+Оговорки: метки поставлены LLM и человеком не проверены; текстовый каскад
+ASR→LLM сильнее аудио, но это завышенная верхняя граница (разметчик и каскад —
+одна модель, метки построены по будущему).
+
+## Подход
+
+Основная линия — дообучение **GigaAM v3 CTC** (акустический backbone, независим
+от ошибок ASR): замороженный энкодер + LoRA r16 α32 во всех Linear энкодера +
+MLP-голова, лосс CE + 0.3·CTC (вспомогательная распознавательная ветка), best
+epoch по val macro-F1, seed 42. Схема доклада К. Бородина. Recipe: претрейн на
+DUSHa → доменный мост на живых звонках.
+
+Конкуренты и базлайны: Smart Turn v3.2 (zero-shot), линейная проба, базлайн
+тишины (silero-vad + порог), тривиальный, текстовый каскад ASR→LLM.
+
+## Данные и лицензии
+
+| датасет | что это | объём | лицензия |
+|---|---|---|---|
+| Smart Turn v3.2 rus (`pipecat-ai/smart-turn-data-v3.2-*`) | бенчмарк end-of-turn, русская подвыборка (100 % TTS-синтетика) | 12 966 train / 1 468 test | CC BY 4.0 |
+| DUSHa (`xbgoose/dusha`) | acted-диалоги 16 кГц; наша LLM-разметка end-of-turn | 170 359 меток, обучающее подмножество 10 ч | открытая (HF-зеркало) |
+| DataHive ru sample, InfoBayAI sample | живые VoIP/телефонные звонки 8 кГц, доменный мост | ~3,5 ч | открытые семплы вендоров |
+
+Русского публичного бенчмарка end-of-turn с человеческой разметкой не
+существует — наша разметка телефонных данных сама по себе вклад. Фиксация
+датасетов с хешами: [`docs/dataset_dusha.md`](docs/dataset_dusha.md),
+[`docs/dataset_domain_demo.md`](docs/dataset_domain_demo.md),
+[`docs/release_manifest.md`](docs/release_manifest.md).
+
+## Окружение и запуск
+
+Python ≥ 3.12, менеджер — uv.
+
+```bash
+uv sync
+uv run python scripts/download_data.py test       # rus-подвыборки бенчмарка
+uv run python scripts/download_data.py train
+uv run python scripts/download_weights.py smart-turn
+uv run python scripts/download_weights.py gigaam-ctc
+
+# трек 1
+uv run python scripts/prepare_splits.py           # аудит + сплиты (seed 42)
+uv run python scripts/eval_smart_turn.py          # базлайн ONNX
+uv run python scripts/train_gigaam.py --mode lora # LoRA, 1× RTX 4090 ~10 мин
+uv run python scripts/eval_smart_turn_rus.py
+
+# трек 2
+uv run python scripts/train_dusha.py --manifest data/dusha/manifest_10h.jsonl \
+  --root data/dusha --label-scheme complete_vs_rest
+uv run python scripts/compare_sota_our_data.py --dataset {domain,dusha}
+
+uv run --with pytest pytest tests/
+```
+
+Данные и веса в git не входят (`data/`, `weights/` в .gitignore); артефакты
+оценок зафиксированы в `docs/eval_results/` и `data/release/manifest.json`.
+
+## Структура репозитория
+
+```
+docs/            # отчёты: эксперименты, датасеты, оценки; PDF отчётов и статьи
+scripts/         # загрузка данных/весов, разметка, обучение, оценка, фиксация
+src/semantic_vad/# пакет: модели, датасеты, базлайны, просодия, пути
+tests/           # unit-тесты загрузчиков и базлайнов
+report.pdf       # итоговый отчёт по проекту
+```
+
+Команда разработки: ___ (заполнить перед сдачей)
