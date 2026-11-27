@@ -1,0 +1,151 @@
+{
+ "protocol": "тест rus бенчмарка Smart Turn v3.2 (1468), порог 0.5; тот же пайплайн LoRA r16, 3 сида (42/1/2), отбор чекпойнта и порога только по val; просодия = 14 utt-level признаков (log F0: mean/std/наклон/terminal-drop/range, log-энергия и хвост, конечная тишина, паузы >=150 мс, доля речи, темп, длительность), z-норма по train; код просодии — в ветке gigaam-smartturn-prosody (src/semantic_vad/prosody.py)",
+ "control_3_seeds": {
+  "seed42": {
+   "accuracy": 0.9625,
+   "f1_complete": 0.964,
+   "roc_auc": 0.9925,
+   "best_val_auc": 0.9965
+  },
+  "seed1": {
+   "accuracy": 0.953,
+   "f1_complete": 0.955,
+   "roc_auc": 0.9896,
+   "best_val_auc": 0.9939
+  },
+  "seed2": {
+   "accuracy": 0.9632,
+   "f1_complete": 0.9653,
+   "roc_auc": 0.9917,
+   "best_val_auc": 0.9947
+  }
+ },
+ "prosody_3_seeds": {
+  "seed42": {
+   "accuracy": 0.9578,
+   "f1_complete": 0.9608,
+   "roc_auc": 0.9915,
+   "best_val_auc": 0.9952
+  },
+  "seed1": {
+   "accuracy": 0.9435,
+   "f1_complete": 0.9443,
+   "roc_auc": 0.9914,
+   "best_val_auc": 0.9941
+  },
+  "seed2": {
+   "accuracy": 0.9584,
+   "f1_complete": 0.9604,
+   "roc_auc": 0.9934,
+   "best_val_auc": 0.9952
+  }
+ },
+ "paired_prosody_minus_control_per_seed": {
+  "seed1": {
+   "delta_f1_complete": {
+    "point": -0.0198,
+    "ci_low": -0.0302,
+    "ci_high": -0.0091
+   },
+   "delta_accuracy": {
+    "point": -0.0191,
+    "ci_low": -0.0293,
+    "ci_high": -0.0082
+   },
+   "delta_roc_auc": {
+    "point": -0.0011,
+    "ci_low": -0.0034,
+    "ci_high": 0.0014
+   }
+  },
+  "seed2": {
+   "delta_f1_complete": {
+    "point": -0.0037,
+    "ci_low": -0.0113,
+    "ci_high": 0.0035
+   },
+   "delta_accuracy": {
+    "point": -0.0041,
+    "ci_low": -0.0123,
+    "ci_high": 0.0034
+   },
+   "delta_roc_auc": {
+    "point": 0.0009,
+    "ci_low": -0.0005,
+    "ci_high": 0.0024
+   }
+  },
+  "seed42": {
+   "delta_f1_complete": {
+    "point": -0.0033,
+    "ci_low": -0.0129,
+    "ci_high": 0.0064
+   },
+   "delta_accuracy": {
+    "point": -0.0048,
+    "ci_low": -0.015,
+    "ci_high": 0.0054
+   },
+   "delta_roc_auc": {
+    "point": -0.001,
+    "ci_low": -0.0027,
+    "ci_high": 0.0007
+   }
+  }
+ },
+ "falsification_trailing_silence": {
+  "description": "на тесте случайным образом (seed 7) сдвинута граница речь/тишина: обрезка хвоста до 400 мс + добавление тишины до 1.2 с; метки не менялись; проверка, не читает ли модель артефакт склейки TTS (статистику конечной тишины)",
+  "no_prosody_seed42": {
+   "orig": {
+    "accuracy": 0.9625,
+    "f1_complete": 0.964,
+    "roc_auc": 0.9925
+   },
+   "pert": {
+    "accuracy": 0.908,
+    "f1_complete": 0.9082,
+    "roc_auc": 0.9783
+   },
+   "degradation_pert_minus_orig": {
+    "accuracy": -0.0545,
+    "f1_complete": -0.0558,
+    "roc_auc": -0.0142
+   }
+  },
+  "prosody_seed42": {
+   "orig": {
+    "accuracy": 0.9578,
+    "f1_complete": 0.9608,
+    "roc_auc": 0.9915
+   },
+   "pert": {
+    "accuracy": 0.9326,
+    "f1_complete": 0.9385,
+    "roc_auc": 0.9746
+   },
+   "degradation_pert_minus_orig": {
+    "accuracy": -0.0252,
+    "f1_complete": -0.0223,
+    "roc_auc": -0.0169
+   }
+  },
+  "prosody_vs_control_on_pert": {
+   "delta_f1_complete": {
+    "point": 0.0302,
+    "ci_low": 0.0146,
+    "ci_high": 0.0461
+   },
+   "delta_accuracy": {
+    "point": 0.0245,
+    "ci_low": 0.0082,
+    "ci_high": 0.0402
+   },
+   "delta_roc_auc": {
+    "point": -0.0037,
+    "ci_low": -0.0076,
+    "ci_high": -0.0
+   }
+  }
+ },
+ "conclusion": "на чистом тесте просодия не улучшает (ΔF1 от -0.3 до -2.0 п.п.; значимо отрицательно на сиде 1); на пертурбированном тесте версия с просодией деградирует в ~2.5 раза меньше и значимо лучше контроля (ΔF1 +3.0 п.п. [+1.5; +4.6]) — признаки работают как регуляризатор против TTS-артефакта"
+}
