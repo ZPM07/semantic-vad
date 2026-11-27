@@ -16,6 +16,7 @@ split_for_call размечает границы хода структурным
 
 import argparse
 import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -29,7 +30,8 @@ from semantic_vad.domain import chunk_bounds, shift_words, split_for_call
 from semantic_vad.dusha import segment_text
 from semantic_vad.paths import DATA_DIR, DOMAIN_DEMO_DIR
 
-URL = "http://localhost:8080/spt"
+# Локальный GigaAM-сервис /spt: адрес задаётся окружением, в публичном репо его нет.
+URL = os.environ.get("GIGAAM_SPT_URL", "http://localhost:8080/spt")
 SAMPLE_RATE = 16000
 # /spt стабильно отвечает 200 до 45 с, на 55+ отвечает 500 (проверено на боевом сервисе)
 MAX_CHUNK_S = 45.0

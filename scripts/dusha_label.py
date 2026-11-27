@@ -2,7 +2,7 @@
 """Разметка сниппетов DUSHa на 4 класса end-of-turn через closechat (OpenAI-совместимый API).
 
 Промпт, форматы входа/выхода — как в agent-kit label_eot.py (SYSTEM_PROMPT без правок).
-Ключ берётся из ~/.local/share/opencode/auth.json (провайдер closechat) или --api-key.
+Ключ берётся из переменной CLOSECHAT_API_KEY (или --api-key).
 
 Вход:  snippets_all.jsonl (сниппеты из dusha_snippets.py).
 Выход: labels_all.jsonl — {id, class, confidence, reason, raw, error}.
@@ -31,13 +31,11 @@ DEFAULT_MODEL = "Qwen3.8-Flash-Next-FP8"
 
 
 def closechat_key() -> str:
-    auth = json.loads(
-        (Path.home() / ".local/share/opencode/auth.json").read_text(encoding="utf-8")
-    )
-    key = auth.get("closechat", {}).get("key")
+    key = os.environ.get("CLOSECHAT_API_KEY", "")
     if not key:
         raise SystemExit(
-            "closechat-ключа нет в ~/.local/share/opencode/auth.json и --api-key не задан"
+            "Задайте CLOSECHAT_API_KEY (или --api-key): ключ LLM-прокси организации"
+            " в публичном репозитории отсутствует"
         )
     return key
 

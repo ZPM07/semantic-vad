@@ -3,21 +3,29 @@
 Usage: python scripts/transcribe_rus.py [--in data/smart_turn_v3.2_test_rus] [--limit N]
 Writes transcripts.jsonl next to the input parquet: {id, text, endpoint_bool,
 midfiller, endfiller, dataset}. Resumable: already-transcribed ids are skipped.
-The API key is taken from ~/.config/opencode/opencode.json (x5-tech provider).
+Внешний ASR-сервис: адрес и ключ задаются переменными ASR_API_URL / ASR_API_KEY.
 """
-import argparse, base64, io, json, sys, urllib.request, uuid
+import argparse
+import json
+import os
+import sys
+import urllib.request
+import uuid
 from pathlib import Path
 
 import pyarrow.parquet as pq
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-API = "https://api-copilot.x5.ru/v1/audio/transcriptions"
-MODEL = "x5-asr-large"
+# Внешний ASR-сервис (OpenAI-совместимый /audio/transcriptions): адрес и ключ — из окружения.
+API = os.environ.get("ASR_API_URL", "")
+MODEL = os.environ.get("ASR_MODEL", "x5-asr-large")
 
 
 def api_key() -> str:
-    cfg = json.loads((Path.home() / ".config" / "opencode" / "opencode.json").read_text(encoding="utf-8"))
-    return cfg["providers"]["x5-tech"]["settings"]["apiKey"]
+    key = os.environ.get("ASR_API_KEY", "")
+    if not key:
+        raise SystemExit("Нужен внешний ASR-сервис: задайте ASR_API_URL и ASR_API_KEY")
+    return key
 
 
 def transcribe(key: str, wav: bytes, lang: str = "ru") -> str:

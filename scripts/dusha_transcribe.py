@@ -10,6 +10,7 @@
 
 import argparse
 import json
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -19,7 +20,8 @@ import httpx2 as httpx  # httpx v2 на PyPI называется httpx2 (2026-1
 
 from semantic_vad.paths import DUSHA_DIR
 
-URL = "http://localhost:8080/spt"
+# Локальный GigaAM-сервис /spt: адрес задаётся окружением, в публичном репо его нет.
+URL = os.environ.get("GIGAAM_SPT_URL", "http://localhost:8080/spt")
 
 
 def transcribe_one(client: httpx.Client, wav_path: Path) -> dict:
