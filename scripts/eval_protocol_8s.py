@@ -91,14 +91,10 @@ def main() -> None:
             f"нет файла базлайна {args.baseline_json}: сначала запустите "
             "uv run python scripts/eval_smart_turn.py"
         )
-    baseline_scores = np.array(
-        [
-            json.loads(args.baseline_json.read_text(encoding="utf-8"))["probs_test"][
-                r.id
-            ]
-            for r in rows
-        ]
-    )
+    baseline_probs = json.loads(args.baseline_json.read_text(encoding="utf-8"))[
+        "probs_test"
+    ]
+    baseline_scores = np.array([baseline_probs[r.id] for r in rows])
 
     out: dict = {
         "protocol": (
