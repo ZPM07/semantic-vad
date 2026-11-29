@@ -1,4 +1,5 @@
-"""Compatibility shim: import paths from the semantic_vad package."""
+"""Совместимость: пути проекта импортируются из пакета semantic_vad."""
+
 import sys
 from pathlib import Path
 

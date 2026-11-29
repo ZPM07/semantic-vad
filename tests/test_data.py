@@ -23,16 +23,22 @@ def make_wav(seconds=1.0, sr=16000, freq=440, ch=1) -> bytes:
 
 
 def make_parquet(path, rows):
-    table = pa.table({
-        "id": pa.array([r["id"] for r in rows], pa.string()),
-        "audio": pa.array([{"bytes": r["audio"], "path": "a.wav"} for r in rows]),
-        "language": pa.array(["rus"] * len(rows), pa.string()),
-        "endpoint_bool": pa.array([r["label"] == 1 for r in rows], pa.bool_()),
-        "midfiller": pa.array([r.get("midfiller", False) for r in rows], pa.bool_()),
-        "endfiller": pa.array([r.get("endfiller", False) for r in rows], pa.bool_()),
-        "synthetic": pa.array([True] * len(rows), pa.bool_()),
-        "dataset": pa.array(["fake"] * len(rows), pa.string()),
-    })
+    table = pa.table(
+        {
+            "id": pa.array([r["id"] for r in rows], pa.string()),
+            "audio": pa.array([{"bytes": r["audio"], "path": "a.wav"} for r in rows]),
+            "language": pa.array(["rus"] * len(rows), pa.string()),
+            "endpoint_bool": pa.array([r["label"] == 1 for r in rows], pa.bool_()),
+            "midfiller": pa.array(
+                [r.get("midfiller", False) for r in rows], pa.bool_()
+            ),
+            "endfiller": pa.array(
+                [r.get("endfiller", False) for r in rows], pa.bool_()
+            ),
+            "synthetic": pa.array([True] * len(rows), pa.bool_()),
+            "dataset": pa.array(["fake"] * len(rows), pa.string()),
+        }
+    )
     pq.write_table(table, path)
 
 
@@ -45,13 +51,15 @@ def make_split(dirpath, rows, parts=2):
 def rows_of(n, label_every=2, mid_every=3):
     rows = []
     for i in range(n):
-        rows.append({
-            "id": f"row-{i}",
-            "audio": make_wav(seconds=0.2 + 0.05 * (i % 5), freq=300 + 50 * i),
-            "label": 1 if i % label_every == 0 else 0,
-            "midfiller": i % mid_every == 0,
-            "endfiller": i % 7 == 0,
-        })
+        rows.append(
+            {
+                "id": f"row-{i}",
+                "audio": make_wav(seconds=0.2 + 0.05 * (i % 5), freq=300 + 50 * i),
+                "label": 1 if i % label_every == 0 else 0,
+                "midfiller": i % mid_every == 0,
+                "endfiller": i % 7 == 0,
+            }
+        )
     return rows
 
 
@@ -92,8 +100,10 @@ def test_pcm_sha_identifies_same_audio_across_containers():
 
 def test_dedup_removes_audio_repeats_into_test(tmp_path):
     shared = make_wav(seconds=1.0, freq=440)
-    train = [{"id": "t-dup", "audio": shared, "label": 1},
-             {"id": "t-uniq", "audio": make_wav(seconds=0.5, freq=700), "label": 0}]
+    train = [
+        {"id": "t-dup", "audio": shared, "label": 1},
+        {"id": "t-uniq", "audio": make_wav(seconds=0.5, freq=700), "label": 0},
+    ]
     test = [{"id": "e-dup", "audio": shared, "label": 1}]
     make_split(tmp_path / "train", train, parts=1)
     make_split(tmp_path / "test", test, parts=1)
@@ -105,10 +115,17 @@ def test_dedup_removes_audio_repeats_into_test(tmp_path):
 
 
 def test_stratified_split_deterministic_balanced():
-    rows = [data.SnippetRow(id=r["id"], audio=b"", label=r["label"],
-                            midfiller=r["midfiller"], endfiller=r["endfiller"],
-                            dataset="fake")
-            for r in rows_of(200)]
+    rows = [
+        data.SnippetRow(
+            id=r["id"],
+            audio=b"",
+            label=r["label"],
+            midfiller=r["midfiller"],
+            endfiller=r["endfiller"],
+            dataset="fake",
+        )
+        for r in rows_of(200)
+    ]
     train, val = data.stratified_split(rows, seed=42, val_frac=0.1)
     train2, val2 = data.stratified_split(rows, seed=42, val_frac=0.1)
     assert [r.id for r in val] == [r.id for r in val2]
@@ -124,14 +141,19 @@ def test_stratified_split_deterministic_balanced():
 
 def test_audit_reports_leaks(tmp_path):
     shared = make_wav(seconds=1.0, freq=440)
-    train = [{"id": "t1", "audio": shared, "label": 1},
-             {"id": "t2", "audio": make_wav(0.5, freq=700), "label": 0}]
-    test = [{"id": "e1", "audio": shared, "label": 0},
-            {"id": "e2", "audio": make_wav(0.7, freq=500), "label": 1}]
+    train = [
+        {"id": "t1", "audio": shared, "label": 1},
+        {"id": "t2", "audio": make_wav(0.5, freq=700), "label": 0},
+    ]
+    test = [
+        {"id": "e1", "audio": shared, "label": 0},
+        {"id": "e2", "audio": make_wav(0.7, freq=500), "label": 1},
+    ]
     make_split(tmp_path / "train", train, parts=1)
     make_split(tmp_path / "test", test, parts=1)
-    report = data.audit(data.load_rus_split(tmp_path / "train"),
-                        data.load_rus_split(tmp_path / "test"))
+    report = data.audit(
+        data.load_rus_split(tmp_path / "train"), data.load_rus_split(tmp_path / "test")
+    )
     assert report["n_train"] == 2
     assert report["n_test"] == 2
     assert report["cross_split_audio_leaks"] == 1

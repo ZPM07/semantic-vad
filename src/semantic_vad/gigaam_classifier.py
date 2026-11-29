@@ -35,7 +35,8 @@ def _masked_subsampling(
     прогоне), а conv-смещение с нулевых фич, что ломает инвариантность к батч-паддингу.
     """
     convs = [m for m in _module(sub, "conv").children() if isinstance(m, nn.Conv1d)]
-    assert convs and not hasattr(sub, "out"), "ожидается conv1d subsampling"
+    if not convs or hasattr(sub, "out"):
+        raise ValueError("ожидался conv1d-вариант StridingSubsampling")
     y = x.transpose(1, 2)
     lens = lengths
     for conv in convs:

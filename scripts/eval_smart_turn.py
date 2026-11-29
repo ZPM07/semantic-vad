@@ -37,20 +37,32 @@ def to_window(wav: np.ndarray) -> np.ndarray:
 def build_session() -> ort.InferenceSession:
     return ort.InferenceSession(
         str(SMART_TURN_WEIGHTS_DIR / "smart-turn-v3.2-cpu.onnx"),
-        providers=["CPUExecutionProvider"])
+        providers=["CPUExecutionProvider"],
+    )
 
 
-def predict_probs(session: ort.InferenceSession, extractor: WhisperFeatureExtractor,
-                  rows: list[data.SnippetRow]) -> np.ndarray:
+def predict_probs(
+    session: ort.InferenceSession,
+    extractor: WhisperFeatureExtractor,
+    rows: list[data.SnippetRow],
+) -> np.ndarray:
     probs = np.zeros(len(rows))
     for start in range(0, len(rows), BATCH):
-        chunk = rows[start:start + BATCH]
+        chunk = rows[start : start + BATCH]
         windows = [to_window(data.decode_wav(r.audio)) for r in chunk]
         inputs = extractor(
-            windows, sampling_rate=16000, return_tensors="np", padding="max_length",
-            max_length=WINDOW_SAMPLES, truncation=True, do_normalize=True)
+            windows,
+            sampling_rate=16000,
+            return_tensors="np",
+            padding="max_length",
+            max_length=WINDOW_SAMPLES,
+            truncation=True,
+            do_normalize=True,
+        )
         out = session.run(None, {"input_features": inputs.input_features})
-        probs[start:start + len(chunk)] = np.asarray(out[0]).reshape(len(chunk), -1)[:, 0]
+        probs[start : start + len(chunk)] = np.asarray(out[0]).reshape(len(chunk), -1)[
+            :, 0
+        ]
     return probs
 
 
@@ -58,8 +70,10 @@ def summarize(rows, probs: np.ndarray, thr: float) -> dict:
     y = np.array([r.label for r in rows])
     mid = np.array([r.midfiller for r in rows])
     end = np.array([r.endfiller for r in rows])
-    return {"global": metrics.binary_metrics(probs, y, thr),
-            "strata": metrics.strata_metrics(probs, y, mid, end, thr)}
+    return {
+        "global": metrics.binary_metrics(probs, y, thr),
+        "strata": metrics.strata_metrics(probs, y, mid, end, thr),
+    }
 
 
 def bootstrap_summary(rows, probs: np.ndarray) -> dict:
@@ -87,32 +101,47 @@ def main() -> None:
     probs_test = predict_probs(session, extractor, test_rows)
 
     thr_val, f1_val = metrics.best_f1_threshold(
-        probs_val, np.array([r.label for r in val_rows]))
+        probs_val, np.array([r.label for r in val_rows])
+    )
     test_arr = np.array([r.label for r in test_rows])
     thr_test, f1_test_oracle = metrics.best_f1_threshold(probs_test, test_arr)
 
     result = {
         "model": "smart-turn-v3.2 (ONNX cpu, zero-shot)",
         "preprocessing": "truncate to last 8 s / left zero-pad; WhisperFeatureExtractor(chunk_length=8); sigmoid in-graph",
-        "n_val": len(val_rows), "n_test": len(test_rows),
-        "val": {"at_0.5": summarize(val_rows, probs_val, 0.5),
-                "best_f1": {"threshold": thr_val, "f1": f1_val},
-                "at_val_best": summarize(val_rows, probs_val, thr_val)},
-        "test": {"at_0.5": summarize(test_rows, probs_test, 0.5),
-                 "at_val_best_thr": summarize(test_rows, probs_test, thr_val),
-                 "bootstrap_95ci": bootstrap_summary(test_rows, probs_test),
-                 "oracle_best_f1": {"threshold": thr_test, "f1": f1_test_oracle}},
+        "n_val": len(val_rows),
+        "n_test": len(test_rows),
+        "val": {
+            "at_0.5": summarize(val_rows, probs_val, 0.5),
+            "best_f1": {"threshold": thr_val, "f1": f1_val},
+            "at_val_best": summarize(val_rows, probs_val, thr_val),
+        },
+        "test": {
+            "at_0.5": summarize(test_rows, probs_test, 0.5),
+            "at_val_best_thr": summarize(test_rows, probs_test, thr_val),
+            "bootstrap_95ci": bootstrap_summary(test_rows, probs_test),
+            "oracle_best_f1": {"threshold": thr_test, "f1": f1_test_oracle},
+        },
         "probs_test": {r.id: float(p) for r, p in zip(test_rows, probs_test)},
         "probs_val": {r.id: float(p) for r, p in zip(val_rows, probs_val)},
     }
     (EVAL_RESULTS_DIR / "baseline_smart_turn_v3.2.json").write_text(
-        json.dumps(result, ensure_ascii=False))
+        json.dumps(result, ensure_ascii=False)
+    )
 
     auc = result["test"]["at_0.5"]["global"]["roc_auc"]
     print(json.dumps(result["test"]["at_0.5"], ensure_ascii=False, indent=2))
-    print("val best thr:", round(thr_val, 3), "→ test at val thr:",
-          result["test"]["at_val_best_thr"]["global"])
-    print("GATE 1 sanity (AUC > 0.65):", "PASS" if auc > 0.65 else "FAIL", f"AUC={auc:.4f}")
+    print(
+        "val best thr:",
+        round(thr_val, 3),
+        "→ test at val thr:",
+        result["test"]["at_val_best_thr"]["global"],
+    )
+    print(
+        "GATE 1 sanity (AUC > 0.65):",
+        "PASS" if auc > 0.65 else "FAIL",
+        f"AUC={auc:.4f}",
+    )
 
 
 if __name__ == "__main__":

@@ -32,21 +32,33 @@ def main() -> None:
 
     train_split, val_split = data.stratified_split(train, seed=SEED, val_frac=VAL_FRAC)
     balance = {}
-    for name, key in (("label", lambda r: r.label), ("midfiller", lambda r: r.midfiller),
-                      ("endfiller", lambda r: r.endfiller)):
+    for name, key in (
+        ("label", lambda r: r.label),
+        ("midfiller", lambda r: r.midfiller),
+        ("endfiller", lambda r: r.endfiller),
+    ):
         ft = sum(key(r) for r in train_split) / len(train_split)
         fv = sum(key(r) for r in val_split) / len(val_split)
         balance[name] = {"train": ft, "val": fv, "abs_diff_pp": abs(ft - fv) * 100}
     overlap = {r.id for r in train_split} & {r.id for r in val_split}
-    assert not overlap, "пересечение train/val"
-    report["split"] = {"n_train_split": len(train_split), "n_val_split": len(val_split),
-                       "seed": SEED, "val_frac": VAL_FRAC, "balance": balance}
+    if overlap:
+        raise ValueError(f"пересечение train/val: {len(overlap)} id")
+    report["split"] = {
+        "n_train_split": len(train_split),
+        "n_val_split": len(val_split),
+        "seed": SEED,
+        "val_frac": VAL_FRAC,
+        "balance": balance,
+    }
     for name, b in balance.items():
-        print(f"{name}: train {b['train']:.4f} val {b['val']:.4f} "
-              f"diff {b['abs_diff_pp']:.2f} п.п.")
+        print(
+            f"{name}: train {b['train']:.4f} val {b['val']:.4f} "
+            f"diff {b['abs_diff_pp']:.2f} п.п."
+        )
 
     (EVAL_RESULTS_DIR / "data_audit.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2))
+        json.dumps(report, ensure_ascii=False, indent=2)
+    )
     manifest = {
         "seed": SEED,
         "val_frac": VAL_FRAC,
@@ -55,7 +67,8 @@ def main() -> None:
         "leaked_ids": [r.id for r in leaked],
     }
     (EVAL_RESULTS_DIR / "splits_seed42.json").write_text(
-        json.dumps(manifest, ensure_ascii=False))
+        json.dumps(manifest, ensure_ascii=False)
+    )
     print(f"val: {len(val_split)}; артефакты в {EVAL_RESULTS_DIR}")
     print("cross_split_audio_leaks:", report["cross_split_audio_leaks"])
     print("test dur:", report["test"]["dur_s"])

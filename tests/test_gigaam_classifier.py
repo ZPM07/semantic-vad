@@ -6,7 +6,10 @@ import torch
 pytest.importorskip("torch")
 
 from semantic_vad.gigaam_classifier import (  # noqa: E402
-    EotClassifier, load_backbone, n_trainable, setup_lora,
+    EotClassifier,
+    load_backbone,
+    n_trainable,
+    setup_lora,
 )
 
 
@@ -20,7 +23,10 @@ def forward_pair(clf, wav_a, wav_b):
         solo_a = clf(wav_a.unsqueeze(0), torch.tensor([wav_a.shape[-1]]))
         solo_b = clf(wav_b.unsqueeze(0), torch.tensor([wav_b.shape[-1]]))
     n = max(wav_a.shape[-1], wav_b.shape[-1])
-    pad = lambda w: torch.cat([w, torch.zeros(n - w.shape[-1])])
+
+    def pad(w):
+        return torch.cat([w, torch.zeros(n - w.shape[-1])])
+
     batch = torch.stack([pad(wav_a), pad(wav_b)])
     lens = torch.tensor([wav_a.shape[-1], wav_b.shape[-1]])
     with torch.no_grad():

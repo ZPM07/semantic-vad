@@ -50,7 +50,10 @@ def test_strata_metrics():
 
 def test_bootstrap_deterministic_and_perfect():
     y = np.array([0, 1] * 50)
-    f1 = lambda yy, pp: metrics.binary_metrics(pp, yy)["f1_complete"]
+
+    def f1(yy, pp):
+        return metrics.binary_metrics(pp, yy)["f1_complete"]
+
     lo1, hi1 = metrics.bootstrap_ci(y, y.astype(float), f1, n_boot=100, seed=42)
     lo2, hi2 = metrics.bootstrap_ci(y, y.astype(float), f1, n_boot=100, seed=42)
     assert (lo1, hi1) == (lo2, hi2)

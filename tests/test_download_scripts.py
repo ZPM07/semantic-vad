@@ -94,9 +94,16 @@ def test_download_resolves_model_files_via_unprefixed_endpoint(captured_urls, tm
     # 2026-11-05: для pipecat-ai/smart-turn-v3 маршрут /models/.../resolve отвечает 404,
     # working route — без префикса типа репозитория (HF сам определяет тип)
     dst = tmp_path / "smart-turn-v3.2-cpu.onnx"
-    with pytest.raises(OSError):  # пустой ответ != ожидаемый размер — проверка целостности
-        dd.download("pipecat-ai/smart-turn-v3", "smart-turn-v3.2-cpu.onnx", dst,
-                    expected=10, kind="models")
+    with pytest.raises(
+        OSError
+    ):  # пустой ответ != ожидаемый размер — проверка целостности
+        dd.download(
+            "pipecat-ai/smart-turn-v3",
+            "smart-turn-v3.2-cpu.onnx",
+            dst,
+            expected=10,
+            kind="models",
+        )
     assert captured_urls == [
         "https://huggingface.co/pipecat-ai/smart-turn-v3"
         "/resolve/main/smart-turn-v3.2-cpu.onnx"
@@ -106,8 +113,12 @@ def test_download_resolves_model_files_via_unprefixed_endpoint(captured_urls, tm
 def test_download_resolves_dataset_files_via_datasets_endpoint(captured_urls, tmp_path):
     dst = tmp_path / "part.parquet"
     with pytest.raises(OSError):
-        dd.download("pipecat-ai/smart-turn-data-v3.2-test", "data/part.parquet", dst,
-                    expected=10)
+        dd.download(
+            "pipecat-ai/smart-turn-data-v3.2-test",
+            "data/part.parquet",
+            dst,
+            expected=10,
+        )
     assert captured_urls == [
         "https://huggingface.co/datasets/pipecat-ai/smart-turn-data-v3.2-test"
         "/resolve/main/data/part.parquet"
@@ -124,8 +135,14 @@ def test_hf_list_can_target_a_revision(captured_urls):
 def test_download_resolves_named_revision(captured_urls, tmp_path):
     dst = tmp_path / "pytorch_model.bin"
     with pytest.raises(OSError):
-        dd.download("ai-sage/GigaAM-v3", "pytorch_model.bin", dst,
-                    expected=10, kind="models", rev="ctc")
+        dd.download(
+            "ai-sage/GigaAM-v3",
+            "pytorch_model.bin",
+            dst,
+            expected=10,
+            kind="models",
+            rev="ctc",
+        )
     assert captured_urls == [
         "https://huggingface.co/ai-sage/GigaAM-v3/resolve/ctc/pytorch_model.bin"
     ]

@@ -26,7 +26,6 @@ from semantic_vad.gigaam_classifier import (
 )
 from semantic_vad.paths import (
     EVAL_RESULTS_DIR,
-    GIGAAM_WEIGHTS_DIR,
     SMART_TURN_TEST_RUS_DIR,
     SMART_TURN_TRAIN_RUS_DIR,
     WEIGHTS_DIR,
@@ -125,7 +124,6 @@ def val_auc_of(clf, val_rows, device) -> float:
 def train_probe(clf, train_rows, val_rows, device, args):
     """Голова поверх закэшированных frozen-эмбеддингов."""
     train_emb = embed_all(clf, train_rows, device)
-    val_emb = embed_all(clf, val_rows, device)
     y_train = torch.tensor([r.label for r in train_rows], dtype=torch.float32)
     loader = DataLoader(
         TensorDataset(train_emb, y_train),

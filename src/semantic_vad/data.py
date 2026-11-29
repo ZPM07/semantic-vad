@@ -1,4 +1,5 @@
 """Загрузка, аудит и сплиты русской подвыборки бенчмарка Smart Turn."""
+
 from __future__ import annotations
 
 import hashlib
@@ -44,18 +45,29 @@ def load_rus_split(rus_dir: Path) -> list[SnippetRow]:
     """Все строки part-*.parquet; декодирование и валидация формата при загрузке."""
     rows: list[SnippetRow] = []
     for path in sorted(Path(rus_dir).glob("part-*.parquet")):
-        table = pq.read_table(path, columns=["id", "audio", "endpoint_bool",
-                                             "midfiller", "endfiller", "dataset"])
+        table = pq.read_table(
+            path,
+            columns=[
+                "id",
+                "audio",
+                "endpoint_bool",
+                "midfiller",
+                "endfiller",
+                "dataset",
+            ],
+        )
         for rec in table.to_pylist():
             decode_wav(rec["audio"]["bytes"])
-            rows.append(SnippetRow(
-                id=rec["id"],
-                audio=rec["audio"]["bytes"],
-                label=int(bool(rec["endpoint_bool"])),
-                midfiller=bool(rec["midfiller"]),
-                endfiller=bool(rec["endfiller"]),
-                dataset=rec["dataset"],
-            ))
+            rows.append(
+                SnippetRow(
+                    id=rec["id"],
+                    audio=rec["audio"]["bytes"],
+                    label=int(bool(rec["endpoint_bool"])),
+                    midfiller=bool(rec["midfiller"]),
+                    endfiller=bool(rec["endfiller"]),
+                    dataset=rec["dataset"],
+                )
+            )
     return rows
 
 
@@ -92,18 +104,19 @@ def stratified_split(rows: list[SnippetRow], seed: int = 42, val_frac: float = 0
     base = {key: int(q) for key, q in quotas.items()}
     leftover = target - sum(base.values())
     by_rem = sorted(quotas, key=lambda k: quotas[k] - base[k], reverse=True)
-    for key in by_rem[:max(leftover, 0)]:
+    for key in by_rem[: max(leftover, 0)]:
         base[key] += 1
 
     val, train = [], []
     for key in sorted(groups):
         val.extend(groups[key][: base[key]])
-        train.extend(groups[key][base[key]:])
+        train.extend(groups[key][base[key] :])
     return train, val
 
 
 def audit(train: list[SnippetRow], test: list[SnippetRow]) -> dict:
     """Сводка для data_audit.json: размеры, доли классов, страты, утечки."""
+
     def part(rows):
         wav_lens = [len(decode_wav(r.audio)) / SAMPLE_RATE for r in rows]
         return {
@@ -114,8 +127,12 @@ def audit(train: list[SnippetRow], test: list[SnippetRow]) -> dict:
             "endfiller": int(sum(r.endfiller for r in rows)),
             "midfiller_label1": int(sum(r.midfiller and r.label == 1 for r in rows)),
             "endfiller_label0": int(sum(r.endfiller and r.label == 0 for r in rows)),
-            "dur_s": {"min": min(wav_lens), "mean": float(np.mean(wav_lens)),
-                      "max": max(wav_lens), "over_8s": int(sum(w > 8 for w in wav_lens))},
+            "dur_s": {
+                "min": min(wav_lens),
+                "mean": float(np.mean(wav_lens)),
+                "max": max(wav_lens),
+                "over_8s": int(sum(w > 8 for w in wav_lens)),
+            },
         }
 
     train_hashes = {pcm_sha256(decode_wav(r.audio)) for r in train}
@@ -125,5 +142,6 @@ def audit(train: list[SnippetRow], test: list[SnippetRow]) -> dict:
         "train": part(train),
         "test": part(test),
         "cross_split_audio_leaks": sum(
-            pcm_sha256(decode_wav(r.audio)) in train_hashes for r in test),
+            pcm_sha256(decode_wav(r.audio)) in train_hashes for r in test
+        ),
     }
