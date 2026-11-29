@@ -18,10 +18,13 @@
 ## Структура репозитория
 
 ```
-docs/            # 3 доклада PDF + статья arXiv 2609.11066 + report.html (саммари)
+report.pdf       # итоговый отчёт по проекту (исходник — docs/report_src.html)
+docs/            # отчёты экспериментов и карточки датасетов, артефакты оценок
+                 # (eval_results/), доклады PDF + статья arXiv 2609.11066
 src/semantic_vad/# пакет; все пути проекта — в semantic_vad.paths (src/paths.py — shim)
-scripts/         # утилиты: download_data.py, download_weights.py, extract_lang.py, transcribe_rus.py
-tests/           # unit-тесты загрузчиков (pytest)
+scripts/         # конвейер целиком: загрузка данных/весов, разметка (LLM),
+                 # обучение (train_gigaam/train_dusha), оценка, фиксация релиза
+tests/           # unit-тесты загрузчиков, базлайнов, метрик, классификатора (pytest)
 ```
 
 ## Данные и лицензии
@@ -33,8 +36,9 @@ tests/           # unit-тесты загрузчиков (pytest)
   оставляет из него строки `language == 'rus'` и удаляет полный файл
   (`--keep-full` оставляет). Докачивающий, безопасно перезапускать. Русских
   строк: test — 1468, train — 12 966 (~5% датасета).
-- Транскрипция rus-подвыборки: `uv run scripts/transcribe_rus.py` (ASR
-  x5-asr-large, ключ из `~/.config/opencode/opencode.json`) → `transcripts.jsonl`
+- Транскрипция rus-подвыборки: `uv run scripts/transcribe_rus.py` (внешний
+  ASR-сервис OpenAI-совместимого формата, адрес/модель/ключ — переменные
+  `ASR_API_URL` / `ASR_MODEL` / `ASR_API_KEY`) → `transcripts.jsonl`
   рядом с входными parquet.
 - Веса: `uv run scripts/download_weights.py [smart-turn|gigaam-ctc|gigaam-rnnt]`:
   smart-turn — ONNX v3.2 cpu+gpu (BSD-2); gigaam-* — чекпойнт ревизии
