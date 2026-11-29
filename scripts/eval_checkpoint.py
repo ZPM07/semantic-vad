@@ -43,6 +43,8 @@ def main() -> None:
 
     device = torch.device(args.device)
     n_classes, scheme = checkpoint_meta(args.checkpoint)
+    # eval_probs берёт схему меток из args: источник правды — чекпойнт, а не флаг
+    args.label_scheme = scheme
     backbone = load_backbone(device=str(device))
     clf = EotClassifier(backbone, freeze_backbone=True, n_classes=n_classes).to(device)
     load_eot_checkpoint(clf, args.checkpoint, device)

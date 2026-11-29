@@ -55,12 +55,17 @@ SCHEME_BY_ARITY = {arity: scheme for scheme, arity in LABEL_ARITY.items()}
 
 
 def checkpoint_meta(checkpoint: Path) -> tuple[int, str]:
-    """Размер головы и схема меток чекпойнта model.pt.
+    """Размер головы и схема меток чекпойнта model.pt формата train_dusha.py.
 
     У чекпойнтов, сохранённых до появления схемы меток, поля label_scheme нет:
     размер головы берётся из формы последнего слоя, схема — по арности.
     """
     init = torch.load(checkpoint, weights_only=False, map_location="cpu")
+    if "mlp_state" not in init:
+        raise ValueError(
+            f"{checkpoint}: ожидался чекпойнт train_dusha.py (ключ mlp_state), "
+            f"найдены ключи: {sorted(init)}"
+        )
     n_classes = int(init.get("n_classes") or init["mlp_state"]["4.weight"].shape[0])
     return n_classes, init.get("label_scheme") or SCHEME_BY_ARITY[n_classes]
 

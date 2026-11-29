@@ -6,6 +6,9 @@
 eval_smart_turn.py. Модель на этих данных не обучалась — это проверка, что
 дообучение на DUSHa/домене не сломало базовое различение «реплика закончена».
 
+Принимаются чекпойнты train_dusha.py (поле mlp_state); чекпойнты train_gigaam.py
+(head_state/norm_state) — другого формата, сюда не подаются.
+
 Запуск: uv run python scripts/eval_smart_turn_rus.py --checkpoint PATH [--checkpoint PATH ...]
 """
 
@@ -19,7 +22,7 @@ from torch.nn.utils.rnn import pad_sequence
 
 from semantic_vad import data, metrics
 from semantic_vad.gigaam_classifier import EotClassifier, load_backbone
-from train_dusha import load_eot_checkpoint
+from train_dusha import checkpoint_meta, load_eot_checkpoint
 from semantic_vad.paths import EVAL_RESULTS_DIR, SMART_TURN_TEST_RUS_DIR
 
 BATCH = 32
@@ -39,7 +42,9 @@ def predict_complete(clf, wavs: list[np.ndarray], device: torch.device) -> np.nd
     return scores
 
 
-def load_clf(checkpoint: Path, device: torch.device, n_classes: int) -> EotClassifier:
+def load_clf(checkpoint: Path, device: torch.device) -> EotClassifier:
+    """Чекпойнт train_dusha.py: размер головы берётся из файла, а не из флага."""
+    n_classes, _ = checkpoint_meta(checkpoint)
     backbone = load_backbone(device=str(device))
     clf = EotClassifier(backbone, freeze_backbone=True, n_classes=n_classes).to(device)
     load_eot_checkpoint(clf, checkpoint, device)
@@ -49,12 +54,6 @@ def load_clf(checkpoint: Path, device: torch.device, n_classes: int) -> EotClass
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, action="append", required=True)
-    parser.add_argument(
-        "--n-classes",
-        type=int,
-        default=3,
-        help="размер головы чекпойнта: 3 (кит) или 2 (бинарный эксперимент)",
-    )
     parser.add_argument(
         "--device", default="cuda" if torch.cuda.is_available() else "cpu"
     )
@@ -73,7 +72,7 @@ def main() -> None:
 
     results = {}
     for ckpt in args.checkpoint:
-        clf = load_clf(ckpt, device, args.n_classes)
+        clf = load_clf(ckpt, device)
         probs = predict_complete(clf, wavs, device)
         results[ckpt.parent.name] = metrics.binary_metrics(probs, y, 0.5)
         m = results[ckpt.parent.name]
