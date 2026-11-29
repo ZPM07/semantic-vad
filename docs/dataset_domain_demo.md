@@ -23,11 +23,13 @@
 - Метки (LLM): complete 664 / incomplete 2 067 / backchannel 158 / wait 7;
   в val complete 176 / incomplete 412 / backchannel 39 / wait 3.
 - `source`: datahive 2 552, infobay 344 (в val 419/211 — оба источника в val есть).
-- `confidence` средняя 0,94; ниже 0,7 — 13 строк.
+- `confidence` средняя 0,94; у 13 строк поле отсутствует, минимальное
+  зафиксированное 0,85.
 
 ## Цепочка воспроизведения
 
-- Код пайплайна: ветка `dusha-eot`; подготовка `scripts/domain_prepare.py`,
+- Код пайплайна: коммит `0f65a906004cb7c95af3b51429e84db0d045f12f` (ветка
+  dusha-eot); подготовка `scripts/domain_prepare.py`,
   сниппеты `scripts/domain_snippets.py`, манифест `scripts/domain_manifest.py`.
 - ASR: GigaAM `POST /spt?words=true` чанками ≤45 с с резом по тишине
   (внешний сервис ASR на внутренней GPU-машине, веса на момент прогонов 2026-11-15).

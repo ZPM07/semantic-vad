@@ -200,7 +200,9 @@ FFN linear1/2); 5,51 млн обучаемых параметров (2,5 % мо�
 pooling (1536) → LayerNorm → Linear 2D→256 → ReLU → Dropout 0.2 → Linear в C
 классов. Лосс — CE + 0,3·CTC: вспомогательная распознавательная ветвь на
 транскриптах (схема доклада [3]) стабилизирует дообучение на малых данных;
-в треке 1 транскриптов в бенчмарке нет — лосс выключен (BCE). Отбор — лучшая
+на бенчмарке транскриптов нет, поэтому CTC-ветвь выключена (<code>ctc-weight
+0</code>), а в контрольном прогоне Б вместо CE-головы — бинарный BCE-логит.
+Отбор — лучшая
 эпоха по val macro-F1 (в бинарных треках — по val ROC AUC), seed 42, bf16,
 AdamW (голова 1e-3, LoRA 2e-4, wd 1e-2), cosine + warmup 5 %, grad clip 1,0,
 batch 32, BatchNorm заморожен. Схема меток параметризуется: 3 класса
@@ -227,13 +229,14 @@ incomplete выше. Полный цикл обучения трека 1 на б
 <h2>6. Эксперименты и результаты</h2>
 <h3>6.1. Трек 1: бенчмарк Smart Turn v3.2, test rus (1 468 примеров)</h3>
 <p>На бенчмарке зафиксированы <b>два прогона</b> одной схемы, и результаты их
-разделены (общее: GigaAM v3 CTC + LoRA r16, бинарная голова BCE — транскриптов
-в бенчмарке нет, CTC-ветвь выключена; test не учился нигде): <b>прогон А
-(заголовочный)</b> — контракт кита, внутренний val по хешу
+разделены (общее: GigaAM v3 CTC + LoRA r16, транскриптов в бенчмарке нет —
+CTC-ветвь выключена; test не учился нигде): <b>прогон А
+(заголовочный)</b> — контракт кита, 2-классовая CE-голова, внутренний val по хешу
 <code>crc32(id) % 10 == 9</code> (11 638 / 1 328), лучшая эпоха 1 из 6, чекпойнт
 <code>weights/gigaam_smart_turn_lora_best/</code>; <b>прогон Б (контрольный)</b> —
-<code>scripts/train_gigaam.py</code> на стратифицированном сплите seed 42
-(11 669 / 1 297), ранняя остановка patience 4 по val ROC AUC (лучшая эпоха 6),
+<code>scripts/train_gigaam.py</code>, бинарный BCE-логит, на стратифицированном сплите seed 42
+(11 669 / 1 297), ранняя остановка patience 4 по val ROC AUC (лучшая val AUC
+0,9965),
 чекпойнт <code>weights/gigaam_eot_lora_best/</code>.</p>
 <h4>А. Заголовочный прогон в нативном протоколе бенчмарка</h4>
 <p>Основное сравнение — в <b>нативном протоколе бенчмарка</b> (наше окно —
@@ -249,7 +252,9 @@ incomplete выше. Полный цикл обучения трека 1 на б
 </table>
 <p>Спаренный бутстреп по 1 468 примерам (n=2 000, seed 42) против
 воспроизведённого GPU-базлайна: Δaccuracy <b>+1,86 п.п. [+0,75; +3,00]</b>,
-ΔF1 <b>+1,13 п.п. [+0,50; +1,84]</b>; против CPU-варианта — Δacc +2,93
+ΔROC AUC <b>+1,13 п.п. [+0,50; +1,84]</b> (ΔF1 — +1,73 п.п. точечно,
+поэкземплярные вероятности GPU-проката в артефакт не сохранялись); против
+CPU-варианта — Δacc +2,93
 [+1,77; +4,09]. Все ДИ исключают ноль. На подмножестве ≤ 8 с аудио обеих
 моделей идентично — перевес там сохраняется. Контроль переобучения: внутренний
 val 0,965/0,966/0,989 против test 0,962/0,964/0,989. Артефакты:
@@ -341,14 +346,16 @@ TTS-артефакт (случайный сдвиг границы речь/ти
 <b>Утверждение 1 (задача с previous art, до 25 баллов).</b> На русской
 подвыборке публичного бенчмарка Smart Turn v3.2 (test 1 468, метка
 endpoint_bool) в нативном протоколе бенчмарка (окно последних 8 с, порог 0,5)
-подход «замороженный GigaAM v3 CTC + LoRA r16 α32 + MLP-голова, BCE»
+подход «замороженный GigaAM v3 CTC + LoRA r16 α32 + 2-классовая CE-голова без
+CTC-ветви»
 (прогон А раздела 6.1) превосходит опубликованный лучший результат для
 русского языка — accuracy 0,9625 против 0,9441, F1 0,9648 против 0,947
 (таблица бенчмарков карточки модели <code>pipecat-ai/smart-turn-v3</code>,
 файл <code>benchmarks/smart-turn-v3.2-gpu.md</code>); воспроизведение модели
 базлайна на нашем стенде точно совпало с опубликованной таблицей
 (0,9441/0,9474). Спаренный бутстреп (2 000 ресемплов, seed 42): Δacc +1,86
-п.п. [+0,75; +3,00], ΔF1 +1,13 [+0,50; +1,84]. Ограничение: русская часть
+п.п. [+0,75; +3,00], ΔROC AUC +1,13 [+0,50; +1,84] (ΔF1 — +1,73 п.п. точечно).
+Ограничение: русская часть
 бенчмарка на 100 % синтетическая, абсолютные числа — верхняя граница;
 сравнение моделей корректно, т.к. данные и протокол общие. Артефакты:
 <code>docs/eval_results/protocol_8s_window.json</code>,
@@ -423,12 +430,11 @@ uv run python scripts/download_data.py test && uv run python scripts/download_da
 uv run python scripts/download_weights.py smart-turn
 uv run python scripts/download_weights.py gigaam-ctc
 
-# трек 1, прогон Б (контрольный): аудит+сплиты → базлайн → LoRA (≈10 мин на RTX 4090)
+# трек 1, прогон Б (контрольный): аудит+сплиты → базлайн → LoRA (≈10 мин на RTX 4090);
+# метрики прогона Б пишет сам train_gigaam.py
 uv run python scripts/prepare_splits.py
 uv run python scripts/eval_smart_turn.py
 uv run python scripts/train_gigaam.py --mode lora --epochs 20
-uv run python scripts/eval_smart_turn_rus.py \
-  --checkpoint weights/gigaam_eot_lora_best/model.pt --n-classes 2
 
 # трек 1, прогон А (заголовочный): crc32-сплит, бинарная голова без CTC-ветви
 uv run python scripts/smart_turn_prepare.py
@@ -446,6 +452,11 @@ uv run python scripts/train_dusha.py --manifest data/domain_demo/manifest.jsonl 
   --init-checkpoint weights/gigaam_eot_binary_dusha_lora_best/model.pt \
   --label-scheme complete_vs_rest --balance-classes \
   --out-dir weights/gigaam_eot_binary_domain_lora_v2_best
+# чекпойнты ниже — из релизного пакета (docs/release_manifest.md)
+uv run python scripts/eval_smart_turn_rus.py \
+  --checkpoint weights/gigaam_eot_dusha_lora_best/model.pt \
+  --checkpoint weights/gigaam_eot_domain_lora_best/model.pt \
+  --checkpoint weights/gigaam_eot_domain_lora_v2_best/model.pt
 uv run python scripts/compare_sota_our_data.py --dataset domain
 
 uv run --with pytest pytest tests/</pre>

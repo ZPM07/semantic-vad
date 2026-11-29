@@ -3,7 +3,8 @@
 Два зафиксированных эксперимента и их артефакты. Датасеты: `docs/dataset_dusha.md`,
 `docs/dataset_domain_demo.md`; хеши и размеры для выгрузки: `docs/release_manifest.md`;
 полные отчёты: `docs/eval_binary_rus.md` (трек 1), `docs/eval_dusha.md` (трек 2).
-Код фиксации: ветка `dusha-eot`; метки LLM невоспроизводимы детерминированно —
+Код фиксации: коммит `589ba6b09a9a7e62eb5b46d3a50f17e218542c86` (ветка
+dusha-eot); метки LLM невоспроизводимы детерминированно —
 воспроизводятся хеши и цепочки версий.
 
 Общая конфигурация всех прогонов GigaAM (контракт кита): backbone GigaAM v3 CTC
@@ -18,12 +19,14 @@
 (1 468 / 12 966 строк, 100 % синтетических — верхняя граница).
 
 - данные: `scripts/smart_turn_prepare.py` (сплит `prepare_splits.py`, seed 42);
-- обучение: `scripts/train_gigaam.py` (бинарная голова, полный вход 8 с);
+- обучение: `scripts/train_gigaam.py` (бинарная голова; полный вход,
+  8 с — окно базлайна);
 - оценка: `scripts/eval_smart_turn_rus.py`, `scripts/eval_checkpoint.py`;
 - базлайн: `scripts/eval_smart_turn.py` (zero-shot Smart Turn v3.2).
 
 Итог: acc 0,9625 / F1 0,9648 / AUC 0,9885 в протоколе базлайна против
-опубликованного best-for-rus 0,9441 / 0,947 / 0,9773; Δacc +1,86 п.п.
+опубликованного best-for-rus 0,9441 / 0,947 (AUC 0,9773 — наш прокат
+GPU-модели, в опубликованной таблице AUC нет); Δacc +1,86 п.п.
 [+0,75, +3,00] спаренным бутстрепом. Файлы: `data/eval_results/gigaam_smart_turn_lora*.json`,
 чекпойнты `weights/gigaam_smart_turn_lora_best/`, `weights/gigaam_eot_lora_best*`.
 
