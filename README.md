@@ -83,6 +83,11 @@ uv run python scripts/train_dusha.py \
   --label-scheme complete_vs_rest --ctc-weight 0 \
   --out-dir weights/gigaam_smart_turn_lora_best
 
+# заголовочные метрики в нативном протоколе бенчмарка (окно последних 8 с):
+# acc 0,9625 / F1 0,9648 / AUC 0,9885; нужен baseline_smart_turn_v3.2.json
+uv run python scripts/eval_protocol_8s.py \
+  --checkpoint weights/gigaam_smart_turn_lora_best/model.pt
+
 # регрессия 3-классовых чекпойнтов на бенчмарке (нулевой перенос): размер головы
 # берётся из чекпойнта; сами эти три чекпойнта — из релизного пакета
 # (docs/release_manifest.md), командами выше не собираются; чекпойнты
@@ -124,5 +129,5 @@ report.pdf       # итоговый отчёт по проекту
 Код и отчёт проекта — под лицензией MIT (`LICENSE`); лицензии датасетов — в
 таблице выше.
 
-Команда разработки: Смирнов Василий (ZPM07), Имя Фамилия (adast),
-Имя Фамилия (tatyana-kutkina), Имя Фамилия (Tolia-GH), Имя Фамилия (tlum1)
+Команда разработки: Смирнов Василий (ZPM07), Вагапов Даниил (adast),
+Куткина Татьяна (tatyana-kutkina), Толя (Tolia-GH), Денис (tlum1)
