@@ -20,18 +20,14 @@ from semantic_vad.gigaam_classifier import (  # noqa: E402
     ctc_frames_loss,
     ctc_vocab,
     encode_frames,
-    load_backbone,
     n_trainable,
     text_to_ids,
 )
 from semantic_vad.metrics import multiclass_metrics  # noqa: E402
 
+from conftest import NEED_CTC_WEIGHTS, ctc_weights_ready  # noqa: E402
+
 VOCAB = [" ", "а", "б", "в", "ь", "э", "ю", "я"]
-
-
-@pytest.fixture(scope="module")
-def backbone():
-    return load_backbone(device="cpu")
 
 
 class TestMulticlassHead:
@@ -91,6 +87,7 @@ class TestCtcBranch:
         ids = text_to_ids("Б Ь-", VOCAB)
         assert ids == [VOCAB.index("б"), VOCAB.index(" "), VOCAB.index("ь")]
 
+    @pytest.mark.skipif(not ctc_weights_ready(), reason=NEED_CTC_WEIGHTS)
     def test_vocab_from_checkpoint(self):
         vocab, blank = ctc_vocab()
         assert len(vocab) == 33 and blank == 33

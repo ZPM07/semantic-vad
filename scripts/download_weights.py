@@ -14,7 +14,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from download_data import download, hf_list  # noqa: E402
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+from semantic_vad.paths import GIGAAM_WEIGHTS_DIR, SMART_TURN_WEIGHTS_DIR, WEIGHTS_DIR
+
 GIGAAM_REPO = "ai-sage/GigaAM-v3"
 GIGAAM_BACKBONE = ("config.json", "modeling_gigaam.py", "pytorch_model.bin")
 GIGAAM_TOKENIZER = ("tokenizer.model",)  # лежит на main, общий для всех ревизий
@@ -23,17 +24,17 @@ GIGAAM_TOKENIZER = ("tokenizer.model",)  # лежит на main, общий дл
 MODEL_SETS = {
     "smart-turn": (
         "pipecat-ai/smart-turn-v3",
-        PROJECT_ROOT / "weights" / "smart_turn",
+        SMART_TURN_WEIGHTS_DIR,
         [("main", ("smart-turn-v3.2-cpu.onnx", "smart-turn-v3.2-gpu.onnx"))],
     ),
     "gigaam-ctc": (
         GIGAAM_REPO,
-        PROJECT_ROOT / "weights" / "gigaam" / "ctc",
+        GIGAAM_WEIGHTS_DIR / "ctc",
         [("ctc", GIGAAM_BACKBONE), ("main", GIGAAM_TOKENIZER)],
     ),
     "gigaam-rnnt": (
         GIGAAM_REPO,
-        PROJECT_ROOT / "weights" / "gigaam" / "rnnt",
+        GIGAAM_WEIGHTS_DIR / "rnnt",
         [("rnnt", GIGAAM_BACKBONE), ("main", GIGAAM_TOKENIZER)],
     ),
 }
@@ -93,7 +94,7 @@ def main() -> int:
         download_rev(
             args.repo,
             args.rev,
-            Path(args.out or PROJECT_ROOT / "weights" / "custom"),
+            Path(args.out or WEIGHTS_DIR / "custom"),
             args.file,
             keep_all=args.all or args.file is None,
         )

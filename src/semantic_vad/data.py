@@ -71,7 +71,9 @@ def load_rus_split(rus_dir: Path) -> list[SnippetRow]:
     return rows
 
 
-def dedup_against(train: list[SnippetRow], test: list[SnippetRow]):
+def dedup_against(
+    train: list[SnippetRow], test: list[SnippetRow]
+) -> tuple[list[SnippetRow], list[SnippetRow]]:
     """Убирает из train строки, чей PCM встречается в test. Возвращает (kept, removed)."""
     test_hashes = {pcm_sha256(decode_wav(r.audio)) for r in test}
     kept, removed = [], []
@@ -83,11 +85,13 @@ def dedup_against(train: list[SnippetRow], test: list[SnippetRow]):
     return kept, removed
 
 
-def _strata_key(row: SnippetRow):
+def _strata_key(row: SnippetRow) -> tuple[int, bool, bool]:
     return (row.label, row.midfiller, row.endfiller)
 
 
-def stratified_split(rows: list[SnippetRow], seed: int = 42, val_frac: float = 0.1):
+def stratified_split(
+    rows: list[SnippetRow], seed: int = 42, val_frac: float = 0.1
+) -> tuple[list[SnippetRow], list[SnippetRow]]:
     """Детерминированный сплит train/val, стратифицированный по (label, midfiller, endfiller).
 
     Квоты val на страте — методом наибольшего остатка, чтобы |val| == round(frac*N) точно.

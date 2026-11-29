@@ -12,7 +12,7 @@ from pathlib import Path
 import pyarrow.dataset as pads
 import pyarrow.parquet as pq
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+from semantic_vad.paths import DATA_DIR
 
 
 def main() -> int:
@@ -26,12 +26,8 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    src = (
-        Path(args.src)
-        if args.src
-        else PROJECT_ROOT / "data" / f"smart_turn_v3.2_{args.split}"
-    )
-    out_dir = PROJECT_ROOT / "data" / f"smart_turn_v3.2_{args.split}_{args.lang}"
+    src = Path(args.src) if args.src else DATA_DIR / f"smart_turn_v3.2_{args.split}"
+    out_dir = DATA_DIR / f"smart_turn_v3.2_{args.split}_{args.lang}"
     files = sorted(src.glob("*.parquet"))
     if not files:
         print(

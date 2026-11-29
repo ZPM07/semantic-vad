@@ -16,7 +16,8 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+from semantic_vad.paths import SMART_TURN_TEST_RUS_DIR
+
 # Внешний ASR-сервис (OpenAI-совместимый /audio/transcriptions): адрес и ключ — из окружения.
 API = os.environ.get("ASR_API_URL", "")
 MODEL = os.environ.get("ASR_MODEL", "x5-asr-large")
@@ -54,9 +55,7 @@ def transcribe(key: str, wav: bytes, lang: str = "ru") -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument(
-        "--in", dest="src", default=PROJECT_ROOT / "data" / "smart_turn_v3.2_test_rus"
-    )
+    ap.add_argument("--in", dest="src", default=SMART_TURN_TEST_RUS_DIR)
     ap.add_argument(
         "--out",
         default=None,

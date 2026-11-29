@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
+from numpy.typing import ArrayLike, NDArray
 from sklearn.metrics import average_precision_score, confusion_matrix, roc_auc_score
 
 CI_LEVELS = (2.5, 97.5)
 PAIRED_KEYS = ("f1_complete", "accuracy", "roc_auc")
 
 
-def binary_metrics(p, y, thr: float = 0.5) -> dict:
+def binary_metrics(p: ArrayLike, y: ArrayLike, thr: float = 0.5) -> dict:
     """Глобальные метрики; positive-класс — complete (1)."""
     p = np.asarray(p, dtype=float)
     y = np.asarray(y, dtype=int)
@@ -32,7 +35,7 @@ def binary_metrics(p, y, thr: float = 0.5) -> dict:
     return out
 
 
-def best_f1_threshold(p, y):
+def best_f1_threshold(p: ArrayLike, y: ArrayLike) -> tuple[float, float]:
     """Порог с максимальным F1 (при равенстве — больший порог). Возвращает (thr, f1)."""
     p = np.asarray(p, dtype=float)
     best_thr, best_f1 = 0.5, -1.0
@@ -43,7 +46,13 @@ def best_f1_threshold(p, y):
     return best_thr, best_f1
 
 
-def strata_metrics(p, y, midfiller, endfiller, thr: float = 0.5) -> dict:
+def strata_metrics(
+    p: ArrayLike,
+    y: ArrayLike,
+    midfiller: ArrayLike,
+    endfiller: ArrayLike,
+    thr: float = 0.5,
+) -> dict:
     """Guardrail-страты: доля ложных complete среди неполных реплик со филлерами.
 
     endfiller в бенчмарке бывает только у incomplete (филлер в конце = «ещё не всё»),
@@ -67,7 +76,7 @@ def strata_metrics(p, y, midfiller, endfiller, thr: float = 0.5) -> dict:
     }
 
 
-def multiclass_metrics(probs, y, n_classes: int = 3) -> dict:
+def multiclass_metrics(probs: ArrayLike, y: ArrayLike, n_classes: int = 3) -> dict:
     """Accuracy, macro-F1, F1 по классам и confusion matrix для многоклассовой головы."""
     probs = np.asarray(probs, dtype=float)
     y = np.asarray(y, dtype=int)
@@ -86,7 +95,13 @@ def multiclass_metrics(probs, y, n_classes: int = 3) -> dict:
     }
 
 
-def bootstrap_ci(y, p, metric, n_boot: int = 2000, seed: int = 42):
+def bootstrap_ci(
+    y: ArrayLike,
+    p: ArrayLike,
+    metric: Callable[[NDArray, NDArray], float],
+    n_boot: int = 2000,
+    seed: int = 42,
+) -> tuple[float, float]:
     """95% ДИ скалярной метрики metric(y, p) ресемплингом по примерам."""
     y = np.asarray(y, dtype=int)
     p = np.asarray(p, dtype=float)
@@ -101,13 +116,19 @@ def bootstrap_ci(y, p, metric, n_boot: int = 2000, seed: int = 42):
     return float(lo), float(hi)
 
 
-def paired_bootstrap(p_a, p_b, y, n_boot: int = 2000, seed: int = 42) -> dict:
+def paired_bootstrap(
+    p_a: ArrayLike,
+    p_b: ArrayLike,
+    y: ArrayLike,
+    n_boot: int = 2000,
+    seed: int = 42,
+) -> dict:
     """Бутстреп разницы метрик двух моделей на одинаковых примерах: A минус B."""
     p_a = np.asarray(p_a, dtype=float)
     p_b = np.asarray(p_b, dtype=float)
     y = np.asarray(y, dtype=int)
 
-    def deltas(yy, pa, pb):
+    def deltas(yy: NDArray, pa: NDArray, pb: NDArray) -> dict:
         ma = binary_metrics(pa, yy)
         mb = binary_metrics(pb, yy)
         return {f"delta_{k}": ma[k] - mb[k] for k in PAIRED_KEYS}

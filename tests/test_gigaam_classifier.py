@@ -7,15 +7,9 @@ pytest.importorskip("torch")
 
 from semantic_vad.gigaam_classifier import (  # noqa: E402
     EotClassifier,
-    load_backbone,
     n_trainable,
     setup_lora,
 )
-
-
-@pytest.fixture(scope="module")
-def backbone():
-    return load_backbone(device="cpu")
 
 
 def forward_pair(clf, wav_a, wav_b):

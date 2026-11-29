@@ -16,7 +16,8 @@ import pyarrow as pa
 import pyarrow.dataset as pads
 import pyarrow.parquet as pq
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+from semantic_vad.paths import DATA_DIR
+
 BASE = "https://huggingface.co"
 LANG = "rus"  # сохраняем только русский
 SPLITS = {
@@ -93,8 +94,8 @@ def main() -> int:
     )
     args = ap.parse_args()
     repo, folder = SPLITS[args.split]
-    out = PROJECT_ROOT / "data" / folder
-    rus_dir = PROJECT_ROOT / "data" / f"{folder}_{LANG}"
+    out = DATA_DIR / folder
+    rus_dir = DATA_DIR / f"{folder}_{LANG}"
     rus_dir.mkdir(parents=True, exist_ok=True)
 
     files = [
