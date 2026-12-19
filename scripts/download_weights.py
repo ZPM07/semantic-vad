@@ -4,6 +4,8 @@
   python scripts/download_weights.py                  # smart-turn v3.2 (cpu + gpu)
   python scripts/download_weights.py gigaam-rnnt      # GigaAM v3 RNNT (+ tokenizer)
   python scripts/download_weights.py gigaam-ctc       # GigaAM v3 CTC  (+ tokenizer)
+  python scripts/download_weights.py rubert-tiny2     # текстовая модель эксперимента
+  python scripts/download_weights.py rubert-base      # диагностика: модель крупнее
   python scripts/download_weights.py --repo <hf-repo> --rev <rev> --file <name> --out <dir>
 """
 
@@ -32,6 +34,95 @@ MODEL_SETS = {
         GIGAAM_WEIGHTS_DIR / "ctc",
         [("ctc", GIGAAM_BACKBONE), ("main", GIGAAM_TOKENIZER)],
     ),
+    "rubert-tiny2": (
+        "cointegrated/rubert-tiny2",  # MIT; ревизия закреплена
+        WEIGHTS_DIR / "rubert-tiny2",
+        [
+            (
+                "e8ed3b0c8bbf4fb6984c3de043bf7d2f4e5969ae",
+                (
+                    "config.json",
+                    "model.safetensors",
+                    "special_tokens_map.json",
+                    "tokenizer.json",
+                    "tokenizer_config.json",
+                    "vocab.txt",
+                ),
+            )
+        ],
+    ),
+    "rubert-base": (
+        "DeepPavlov/rubert-base-cased",  # Apache 2.0 (документация DeepPavlov)
+        WEIGHTS_DIR / "rubert-base",
+        [
+            (
+                "4036cab694767a299f2b9e6492909664d9414229",
+                (
+                    "config.json",
+                    "pytorch_model.bin",
+                    "special_tokens_map.json",
+                    "tokenizer_config.json",
+                    "vocab.txt",
+                ),
+            )
+        ],
+    ),
+    "ruelectra-large": (
+        "ai-forever/ruElectra-large",  # MIT
+        WEIGHTS_DIR / "ruelectra-large",
+        [
+            (
+                "558aeaa464d28e9399a93fa5e806cda0d11c372b",
+                (
+                    "config.json",
+                    "pytorch_model.bin",
+                    "special_tokens_map.json",
+                    "tokenizer.json",
+                    "tokenizer_config.json",
+                    "vocab.txt",
+                ),
+            )
+        ],
+    ),
+    "qwen3-1.7b": (
+        "Qwen/Qwen3-1.7B",  # Apache 2.0
+        WEIGHTS_DIR / "qwen3-1.7b",
+        [
+            (
+                "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
+                (
+                    "config.json",
+                    "tokenizer.json",
+                    "tokenizer_config.json",
+                    "vocab.json",
+                    "merges.txt",
+                    "model.safetensors.index.json",
+                    "model-00001-of-00002.safetensors",
+                    "model-00002-of-00002.safetensors",
+                ),
+            )
+        ],
+    ),
+    "qwen3-4b": (
+        "Qwen/Qwen3-4B",  # Apache 2.0
+        WEIGHTS_DIR / "qwen3-4b",
+        [
+            (
+                "1cfa9a7208912126459214e8b04321603b3df60c",
+                (
+                    "config.json",
+                    "tokenizer.json",
+                    "tokenizer_config.json",
+                    "vocab.json",
+                    "merges.txt",
+                    "model.safetensors.index.json",
+                    "model-00001-of-00003.safetensors",
+                    "model-00002-of-00003.safetensors",
+                    "model-00003-of-00003.safetensors",
+                ),
+            )
+        ],
+    ),
     "gigaam-rnnt": (
         GIGAAM_REPO,
         GIGAAM_WEIGHTS_DIR / "rnnt",
@@ -56,7 +147,7 @@ def download_rev(repo: str, rev: str, out: Path, wanted, keep_all: bool) -> None
         if x["type"] == "file"
     ]
     files = (
-        listing if keep_all else [(p, s) for p, s in listing if Path(p).name in wanted]
+        listing if keep_all else [(p, s) for p, s in listing if p in wanted]  # по пути: имена в подкаталогах повторяются
     )
     print(
         f"{repo}@{rev}: {len(files)} файлов, {sum(s for _, s in files) / 2**20:.1f} МБ -> {out}"
@@ -85,7 +176,7 @@ def main() -> int:
         action="append",
         default=None,
         metavar="NAME",
-        help="вместе с --repo: качать только эти имена файлов (можно повторно)",
+        help="вместе с --repo: качать только эти файлы, путь от корня репозитория (можно повторно)",
     )
     ap.add_argument("--out", default=None, help="вместе с --repo: каталог назначения")
     args = ap.parse_args()
