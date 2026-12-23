@@ -127,3 +127,13 @@ def _structural_split(s: dict) -> str:
     if s["ended_by"] in ("floor_handover", "trailing_silence"):
         return "complete"
     return "other"
+
+
+def behavior_label(row: dict) -> int | None:
+    """Метка по поведению: 1 — следующим заговорил собеседник, 0 — тот же человек.
+
+    None — последняя реплика звонка или перебивание (gap_after < 0).
+    """
+    if row["next_role"] is None or row["gap_after"] is None or row["gap_after"] < 0:
+        return None
+    return int(row["next_role"] != row["role"])
