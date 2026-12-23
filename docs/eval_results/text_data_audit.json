@@ -1,0 +1,131 @@
+{
+ "dusha": {
+  "inputs_sha256": {
+   "manifest_10h.jsonl": "8f3601ecca827da4aefce4df4c2feb893b534ff7a35c94bf07cb8be7fdb88504",
+   "binary_dusha_val.json": "70dd817a8e17a4ccb006e22632237f6072a0a3753d15a598f0afb50d121064ff"
+  },
+  "parts": {
+   "train": {
+    "n": 18667,
+    "calls": 17320,
+    "labels": {
+     "backchannel": 5000,
+     "complete": 7952,
+     "incomplete": 5494,
+     "wait": 221
+    },
+    "hours": 9.001,
+    "empty_texts": 4,
+    "with_context": 1505
+   },
+   "val": {
+    "n": 2000,
+    "calls": 1915,
+    "labels": {
+     "backchannel": 541,
+     "complete": 868,
+     "incomplete": 576,
+     "wait": 15
+    },
+    "hours": 1.001,
+    "empty_texts": 2,
+    "with_context": 110
+   },
+   "train_fit": {
+    "n": 16779,
+    "calls": 15588,
+    "labels": {
+     "backchannel": 4521,
+     "complete": 7119,
+     "incomplete": 4939,
+     "wait": 200
+    },
+    "hours": 8.095,
+    "empty_texts": 4,
+    "with_context": 1333
+   },
+   "train_dev": {
+    "n": 1888,
+    "calls": 1732,
+    "labels": {
+     "backchannel": 479,
+     "complete": 833,
+     "incomplete": 555,
+     "wait": 21
+    },
+    "hours": 0.906,
+    "empty_texts": 0,
+    "with_context": 172
+   }
+  },
+  "cross_split_calls": 0,
+  "cross_split_seg_ids": 0,
+  "val_texts_seen_in_train": 343
+ },
+ "domain": {
+  "inputs_sha256": {
+   "manifest.jsonl": "d595925b803c3015674c6b6f67220fb3d25ca106dd1ee799aa584800e2b1d8e1",
+   "binary_domain_val.json": "e0bf7b3ad097f14510ab55d7538f45afe27b53a78b8ead93d78be2b0ff4e97d2"
+  },
+  "parts": {
+   "train": {
+    "n": 2266,
+    "calls": 16,
+    "labels": {
+     "backchannel": 119,
+     "complete": 488,
+     "incomplete": 1655,
+     "wait": 4
+    },
+    "hours": 1.793,
+    "empty_texts": 0,
+    "with_context": 2250
+   },
+   "val": {
+    "n": 630,
+    "calls": 7,
+    "labels": {
+     "backchannel": 39,
+     "complete": 176,
+     "incomplete": 412,
+     "wait": 3
+    },
+    "hours": 0.52,
+    "empty_texts": 0,
+    "with_context": 623
+   },
+   "train_fit": {
+    "n": 2167,
+    "calls": 14,
+    "labels": {
+     "backchannel": 107,
+     "complete": 458,
+     "incomplete": 1598,
+     "wait": 4
+    },
+    "hours": 1.743,
+    "empty_texts": 0,
+    "with_context": 2153
+   },
+   "train_dev": {
+    "n": 99,
+    "calls": 2,
+    "labels": {
+     "backchannel": 12,
+     "complete": 30,
+     "incomplete": 57
+    },
+    "hours": 0.049,
+    "empty_texts": 0,
+    "with_context": 97
+   }
+  },
+  "cross_split_calls": 0,
+  "cross_split_seg_ids": 0,
+  "val_texts_seen_in_train": 69,
+  "behavior_label_val": {
+   "n": 570,
+   "complete": 230
+  }
+ }
+}

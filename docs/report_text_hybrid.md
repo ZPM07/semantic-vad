@@ -745,22 +745,31 @@ done
 $R report
 ```
 
-Результат: `data/eval_results/hybrid_our_data.json`. Он должен совпасть с
-`docs/eval_results/hybrid_our_data.json`:
+Результат: `data/eval_results/hybrid_our_data.json`. Сравните его с
+`docs/eval_results/hybrid_our_data.json`: числа в таблицах должны совпасть, отличия
+возможны в далёких знаках после запятой.
+
+**Шаг 4. Аудит данных и сводка запусков:**
 
 ```bash
-cmp data/eval_results/hybrid_our_data.json docs/eval_results/hybrid_our_data.json
+$R audit     # состав выборок, пересечения train/val, хеши входных файлов
+$R summary   # конфигурация, лучшая эпоха и метрики каждого запуска
 ```
+
+Результат: `text_data_audit.json` и `text_runs_our_data.json` в `data/eval_results/`,
+копии лежат в `docs/eval_results/`.
 
 **Сколько это занимает.** Один сид `rubert-tiny2` на DUSHa — около 45 с, эпоха
 `rubert-base` на DUSHa — около минуты, `report` — около 50 с. Измерено при лимите 0,5
 ядра CPU, упиралось в процессор. Два параллельных `rubert-base` занимают около 8 ГБ
 видеопамяти; несколько запусков сразу могут не поместиться в 16 ГБ.
 
-**Проверка воспроизводимости.** На той же машине повторно обучены TF-IDF и
-`rubert-tiny2` (сид 42) на телефонии: вероятности RuBERT совпали точно, TF-IDF — до
-1e-12. Повторный `report` совпал побайтно. На другой видеокарте или с другими версиями
-библиотек возможны небольшие отличия.
+**Проверка воспроизводимости.** На той же машине повторно обучены все 9 моделей
+`rubert-tiny2` на телефонии (три вида входа, три сида): вероятности совпали с
+точностью до 3·10⁻⁶. TF-IDF без пунктуации совпал до 10⁻¹². `report` на тех же
+вероятностях совпадает побайтно. Модели DUSHa, `rubert-base` и Smart Turn повторно не
+обучались. На другой видеокарте или с другими версиями библиотек отличия могут быть
+больше.
 
 ### 11.3. Smart Turn
 
@@ -819,8 +828,10 @@ uv run --with pytest pytest tests/
 | поведенческая метка | `src/semantic_vad/domain.py`, `behavior_label` |
 | тесты | `tests/test_text_hybrid_our_data.py`, `tests/test_text_fusion.py`, `tests/test_nlp_diagnostics.py` |
 | числа разделов 7 и 8 | `docs/eval_results/hybrid_our_data.json` |
+| конфигурации и метрики текстовых моделей по сидам (7.6, 8.11) | `docs/eval_results/text_runs_our_data.json` |
+| состав выборок и проверка утечек (3.2, 4.3) | `docs/eval_results/text_data_audit.json` |
 | числа раздела 6 | `docs/eval_results/`: `hybrid_test.json`, `hybrid_base_test.json`, `diag_report.json` |
 
 Считались отдельно и в JSON не входят: задержка, проверка без `backchannel`, примеры
-ошибок. Метрики по сидам (разделы 7.6 и 8.11) получены из файлов
-`data/eval_results/text_{dusha,domain}_*.json`, которые создаёт шаг 2.
+ошибок, метрики гибрида по отдельным сидам. Веса и вероятности по отдельным репликам
+DUSHa и телефонии в git не входят: их создаёт шаг 2.

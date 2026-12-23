@@ -64,9 +64,21 @@ GPU-модели, в опубликованной таблице AUC нет); Δ
 
 ## Текст и гибрид «аудио + текст» (все три датасета)
 
-Вопрос: добавляет ли текст реплики что-то к аудиомодели. Модели: TF-IDF,
-`rubert-tiny2`, `rubert-base`; позднее слияние с готовыми вероятностями аудио.
-Отчёт и команды для повтора: `docs/report_text_hybrid.md`.
+Вопрос: добавляет ли текст реплики что-то к аудиомодели. Данные: Smart Turn rus, DUSHa
+10 ч и доменные демо-звонки, те же сплиты, что у аудио. Модели: TF-IDF, `rubert-tiny2`,
+`rubert-base`; позднее слияние с готовыми вероятностями аудио; сиды 42, 1, 2.
+
+- отчёт и все команды: `docs/report_text_hybrid.md`;
+- Smart Turn, расшифровка: `scripts/transcribe_gigaam.py`;
+- Smart Turn, обучение и оценка: `scripts/train_text_eot.py`, `scripts/eval_hybrid.py`,
+  `scripts/nlp_diagnostics.py`, `scripts/eval_hybrid_base_test.py`;
+- DUSHa и телефония: `scripts/text_hybrid_our_data.py {train,report,audit,summary}`;
+- код: `semantic_vad/text_classifier.py`, `semantic_vad/fusion.py`,
+  `semantic_vad/domain.py` (`behavior_label`);
+- артефакты Smart Turn в `docs/eval_results/`: `text_eot_*.json`,
+  `text_base_test_s*.json`, `hybrid_{val,test}.json`, `hybrid_base_test.json`, `diag_*.json`;
+- артефакты DUSHa и телефонии там же: `hybrid_our_data.json` (метрики и интервалы),
+  `text_runs_our_data.json` (конфигурации запусков), `text_data_audit.json` (аудит).
 
 Итог: на Smart Turn значимой добавки нет; на DUSHa и телефонии гибрид лучше аудио
 по меткам LLM (ROC AUC +7,6 и +5,0 п.п. с `rubert-tiny2`), но метки поставлены по

@@ -11,8 +11,10 @@ from text_hybrid_our_data import (  # noqa: E402
     call_weights,
     compare,
     cross_fuse,
+    dev_split,
     folds,
     make_text,
+    run_config,
     weighted_metrics,
 )
 
@@ -82,3 +84,19 @@ def test_behavior_label():
     assert behavior_label(row | {"next_role": "spk0"}) == 0
     assert behavior_label(row | {"next_role": None, "gap_after": None}) is None
     assert behavior_label(row | {"gap_after": -0.2}) is None
+
+
+def test_dev_split_keeps_calls_apart():
+    rows = [{"call_id": f"c{i // 3}", "i": i} for i in range(300)]
+    fit, dev = dev_split(rows)
+    assert not {r["call_id"] for r in fit} & {r["call_id"] for r in dev}
+    assert len(fit) + len(dev) == 300 and len(dev) == 30
+    assert dev_split(rows) == (fit, dev)
+
+
+def test_run_config_describes_start_weights():
+    dusha = run_config("dusha", "tiny2", "norm", 1)
+    domain = run_config("domain", "tiny2", "norm", 1)
+    assert dusha["init"] == "rubert-tiny2"
+    assert domain["init"] == "text_dusha_tiny2_norm_s1"
+    assert (dusha["epochs"], dusha["batch"], dusha["patience"]) == (10, 32, 3)

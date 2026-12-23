@@ -7,7 +7,8 @@
 Полный отчёт: [`report.pdf`](report.pdf). Карта экспериментов:
 [`docs/experiments.md`](docs/experiments.md); детальные отчёты —
 [`docs/eval_binary_rus.md`](docs/eval_binary_rus.md) (трек 1) и
-[`docs/eval_dusha.md`](docs/eval_dusha.md) (трек 2).
+[`docs/eval_dusha.md`](docs/eval_dusha.md) (трек 2),
+[`docs/report_text_hybrid.md`](docs/report_text_hybrid.md) (текст и гибрид).
 
 ## Результаты (кратко)
 
@@ -117,6 +118,13 @@ uv run python scripts/train_dusha.py --manifest data/domain_demo/manifest.jsonl 
   --label-scheme complete_vs_rest --balance-classes \
   --out-dir weights/gigaam_eot_binary_domain_lora_v2_best
 uv run python scripts/compare_sota_our_data.py --dataset {domain,dusha}
+
+# текст и гибрид на DUSHa и телефонии: нужны манифесты и вероятности аудиомоделей,
+# аудио не нужно; полный список команд и Smart Turn — docs/report_text_hybrid.md
+uv run python scripts/download_weights.py rubert-tiny2
+for d in dusha domain; do
+  uv run python scripts/text_hybrid_our_data.py train --dataset $d --model tiny2 --seed 42 1 2
+done
 
 uv run --with pytest pytest tests/
 ```

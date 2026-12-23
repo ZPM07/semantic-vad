@@ -7,7 +7,9 @@ binary_{dusha,domain}_val.json. Файлы ищутся на каноничес�
 Запуск (domain для RuBERT требует готовой модели dusha с тем же сидом и входом):
     uv run python scripts/text_hybrid_our_data.py train --dataset dusha --model tiny2 --seed 42 1 2
     uv run python scripts/text_hybrid_our_data.py train --dataset domain --model tiny2 --seed 42 1 2
-    uv run python scripts/text_hybrid_our_data.py report
+    uv run python scripts/text_hybrid_our_data.py report   # слияние, метрики, интервалы
+    uv run python scripts/text_hybrid_our_data.py audit    # аудит данных и утечек
+    uv run python scripts/text_hybrid_our_data.py summary  # конфигурации и метрики запусков
 
 Протокол:
 - метка — complete против остального, как у бинарных аудиомоделей;
@@ -21,8 +23,11 @@ binary_{dusha,domain}_val.json. Файлы ищутся на каноничес�
 """
 
 import argparse
+import hashlib
+import inspect
 import json
 import re
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -105,6 +110,55 @@ def result_path(dataset: str, model: str, variant: str, seed: int) -> Path:
     return EVAL_RESULTS_DIR / f"text_{dataset}_{model}_{variant}_s{seed}.json"
 
 
+def checkpoint_dir(dataset: str, model: str, variant: str, seed: int) -> Path:
+    return WEIGHTS_DIR / f"text_{dataset}_{model}_{variant}_s{seed}"
+
+
+def start_weights(dataset: str, model: str, variant: str, seed: int) -> Path:
+    """Телефония дообучается с модели DUSHa — та же схема, что у аудио."""
+    if dataset == "domain":
+        return checkpoint_dir("dusha", model, variant, seed)
+    return WEIGHTS_DIR / MODELS[model][0]
+
+
+def dev_split(train: list[dict]) -> tuple[list[dict], list[dict]]:
+    """10% звонков train — для выбора эпохи."""
+    groups = [r["call_id"] for r in train]
+    splitter = GroupShuffleSplit(1, test_size=0.1, random_state=42)
+    fit_idx, dev_idx = next(splitter.split(train, groups=groups))
+    return [train[i] for i in fit_idx], [train[i] for i in dev_idx]
+
+
+def run_config(dataset: str, model: str, variant: str, seed: int) -> dict:
+    """Конфигурация запуска: значения берутся из кода, которым модель обучается."""
+    config = {"dataset": dataset, "model": model, "variant": variant}
+    if model == "tfidf":
+        return config | {"features": "word 1-2 + char_wb 2-5, min_df=2", "C": 1.0}
+    from semantic_vad.text_classifier import MAX_TOKENS, train_rubert
+
+    defaults = {
+        k: v.default
+        for k, v in inspect.signature(train_rubert).parameters.items()
+        if k in ("epochs", "batch", "patience")
+    }
+    start = start_weights(dataset, model, variant, seed)
+    return (
+        config
+        | defaults
+        | {
+            "seed": seed,
+            "lr": MODELS[model][1],
+            "weight_decay": 1e-2,
+            "grad_clip": 1.0,
+            "warmup_share": 0.1,
+            "max_tokens": MAX_TOKENS,
+            "init": start.name,
+            "dev_share_of_train_calls": 0.1,
+            "select_by": "roc_auc on dev",
+        }
+    )
+
+
 def cmd_train(args) -> None:
     train, val = load_rows(args.dataset)
     val_texts = [make_text(r, args.variant) for r in val]
@@ -120,17 +174,9 @@ def cmd_train(args) -> None:
 
         from semantic_vad.text_classifier import predict_rubert, train_rubert
 
-        def weights(dataset):
-            name = f"text_{dataset}_{args.model}_{args.variant}_s{args.seed}"
-            return WEIGHTS_DIR / name
-
-        groups = [r["call_id"] for r in train]
-        splitter = GroupShuffleSplit(1, test_size=0.1, random_state=42)
-        fit_idx, dev_idx = next(splitter.split(train, groups=groups))
-        fit, dev = [train[i] for i in fit_idx], [train[i] for i in dev_idx]
-        name, lr = MODELS[args.model]
-        # телефония дообучается с модели DUSHa — та же схема, что у аудио
-        start = weights("dusha") if args.dataset == "domain" else WEIGHTS_DIR / name
+        fit, dev = dev_split(train)
+        key = (args.model, args.variant, args.seed)
+        start = start_weights(args.dataset, *key)
         if not start.exists():
             raise SystemExit(f"нет исходных весов: {start}")
         device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -141,16 +187,24 @@ def cmd_train(args) -> None:
             labels(dev),
             args.seed,
             device,
-            lr=lr,
+            lr=MODELS[args.model][1],
             path=start,
         )
         probs = predict_rubert(tokenizer, model, val_texts, device)
-        if args.dataset == "dusha":
-            model.save_pretrained(weights("dusha"))
-            tokenizer.save_pretrained(weights("dusha"))
-    out = info | {
-        "probs_val": {r["seg_id"]: float(p) for r, p in zip(val, probs, strict=True)}
-    }
+        if args.dataset == "dusha":  # с этих весов стартует телефония
+            directory = checkpoint_dir(args.dataset, *key)
+            model.save_pretrained(directory)
+            tokenizer.save_pretrained(directory)
+    config = run_config(args.dataset, args.model, args.variant, args.seed)
+    out = (
+        {"config": config}
+        | info
+        | {
+            "probs_val": {
+                r["seg_id"]: float(p) for r, p in zip(val, probs, strict=True)
+            }
+        }
+    )
     path = result_path(args.dataset, args.model, args.variant, args.seed)
     path.write_text(json.dumps(out, ensure_ascii=False))
     m = metrics.binary_metrics(probs, labels(val))
@@ -161,6 +215,77 @@ def train_seeds(args) -> None:
     """Сиды по очереди в одном процессе: запуск Python дороже обучения на телефонии."""
     for seed in args.seed:
         cmd_train(argparse.Namespace(**vars(args) | {"seed": seed}))
+
+
+def cmd_audit(_args) -> None:
+    """Состав выборок, пересечения train/val и хеши входных файлов."""
+    report = {}
+    for dataset in MANIFESTS:
+        train, val = load_rows(dataset)
+        fit, dev = dev_split(train)
+        parts = {"train": train, "val": val, "train_fit": fit, "train_dev": dev}
+        seen = {make_text(r, "norm") for r in train}
+        probs = first_existing(
+            EVAL_RESULTS_DIR / f"binary_{dataset}_val.json",
+            DATA_DIR / f"binary_{dataset}_val.json",
+        )
+        inputs = (first_existing(*MANIFESTS[dataset]), probs)
+        report[dataset] = {
+            "inputs_sha256": {
+                p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs
+            },
+            "parts": {
+                name: {
+                    "n": len(rows),
+                    "calls": len({r["call_id"] for r in rows}),
+                    "labels": dict(sorted(Counter(r["label"] for r in rows).items())),
+                    "hours": round(sum(r["duration"] for r in rows) / 3600, 3),
+                    "empty_texts": sum(not make_text(r, "norm") for r in rows),
+                    "with_context": sum(bool(r["context"]) for r in rows),
+                }
+                for name, rows in parts.items()
+            },
+            "cross_split_calls": len(
+                {r["call_id"] for r in train} & {r["call_id"] for r in val}
+            ),
+            "cross_split_seg_ids": len(
+                {r["seg_id"] for r in train} & {r["seg_id"] for r in val}
+            ),
+            "val_texts_seen_in_train": sum(make_text(r, "norm") in seen for r in val),
+        }
+        if dataset == "domain":
+            known = [b for r in val if (b := behavior_label(r)) is not None]
+            report[dataset]["behavior_label_val"] = {
+                "n": len(known),
+                "complete": sum(known),
+            }
+    path = EVAL_RESULTS_DIR / "text_data_audit.json"
+    path.write_text(json.dumps(report, ensure_ascii=False, indent=1))
+    print(json.dumps(report, ensure_ascii=False, indent=1))
+    print("сохранено:", path)
+
+
+def cmd_summary(_args) -> None:
+    """Конфигурации и метрики всех запусков без поэкземплярных вероятностей."""
+    runs = {}
+    for dataset in MANIFESTS:
+        _, val = load_rows(dataset)
+        y, ids = labels(val), [r["seg_id"] for r in val]
+        for model in ("tfidf", *MODELS):
+            for variant in VARIANTS:
+                for seed in SEEDS:
+                    path = result_path(dataset, model, variant, seed)
+                    if not path.exists():
+                        continue
+                    run = json.loads(path.read_text())
+                    saved = run.pop("probs_val")
+                    probs = np.array([saved[i] for i in ids])
+                    config = run_config(dataset, model, variant, seed)
+                    runs[path.stem] = {"config": config} | run
+                    runs[path.stem]["val"] = metrics.binary_metrics(probs, y)
+    path = EVAL_RESULTS_DIR / "text_runs_our_data.json"
+    path.write_text(json.dumps(runs, ensure_ascii=False, indent=1))
+    print(f"{len(runs)} запусков, сохранено: {path}")
 
 
 def weighted_metrics(p: np.ndarray, y: np.ndarray, w: np.ndarray) -> np.ndarray:
@@ -411,6 +536,8 @@ def main() -> None:
     train.add_argument("--seed", type=int, choices=SEEDS, nargs="+", default=[42])
     train.set_defaults(func=train_seeds)
     sub.add_parser("report").set_defaults(func=cmd_report)
+    sub.add_parser("audit").set_defaults(func=cmd_audit)
+    sub.add_parser("summary").set_defaults(func=cmd_summary)
     args = ap.parse_args()
     args.func(args)
 
