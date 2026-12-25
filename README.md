@@ -7,7 +7,8 @@
 Полный отчёт: [`report.pdf`](report.pdf). Карта экспериментов:
 [`docs/experiments.md`](docs/experiments.md); детальные отчёты —
 [`docs/eval_binary_rus.md`](docs/eval_binary_rus.md) (трек 1) и
-[`docs/eval_dusha.md`](docs/eval_dusha.md) (трек 2).
+[`docs/eval_dusha.md`](docs/eval_dusha.md) (трек 2),
+[`docs/report_text_hybrid.md`](docs/report_text_hybrid.md) (текст и гибрид).
 
 ## Результаты (кратко)
 
@@ -31,6 +32,16 @@ best-for-rus 0,9441 / 0,947 (числа — таблица бенчмарков 
 Оговорки: метки поставлены LLM и человеком не проверены; текстовый каскад
 ASR→LLM сильнее аудио, но это завышенная верхняя граница (разметчик и каскад —
 одна модель, метки построены по будущему).
+
+**Текст и гибрид «аудио + текст» (все три датасета).** К готовым аудиомоделям
+добавляли небольшие текстовые (TF-IDF, `rubert-tiny2`, `rubert-base`). Разность
+«гибрид − аудио» с `rubert-tiny2`, ROC AUC, п.п.: Smart Turn +0,02 [−0,02; +0,06];
+DUSHa +7,6 [+6,2; +9,1]; телефония +5,0 [+1,5; +8,2]. На двух последних метки
+ставила LLM по тексту, что даёт текстовой модели фору. По независимой от LLM метке
+(кто заговорил следующим) гибрид на телефонии хуже аудио: −5,1 [−8,7; −1,3].
+Поэтому польза текста не подтверждена, основной остаётся аудиомодель. Отчёт:
+[`docs/report_text_hybrid.md`](docs/report_text_hybrid.md), там же команды для
+повтора.
 
 ## Подход
 
@@ -107,6 +118,13 @@ uv run python scripts/train_dusha.py --manifest data/domain_demo/manifest.jsonl 
   --label-scheme complete_vs_rest --balance-classes \
   --out-dir weights/gigaam_eot_binary_domain_lora_v2_best
 uv run python scripts/compare_sota_our_data.py --dataset {domain,dusha}
+
+# текст и гибрид на DUSHa и телефонии: нужны манифесты и вероятности аудиомоделей,
+# аудио не нужно; полный список команд и Smart Turn — docs/report_text_hybrid.md
+uv run python scripts/download_weights.py rubert-tiny2
+for d in dusha domain; do
+  uv run python scripts/text_hybrid_our_data.py train --dataset $d --model tiny2 --seed 42 1 2
+done
 
 uv run --with pytest pytest tests/
 ```
