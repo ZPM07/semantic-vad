@@ -23,3 +23,6 @@ docs/research/
 # Plans and agent reports — local knowledge base, not for git
 docs/plans/
 docs/reports/
+
+# Local course report template
+/ report/NLP_Course_Template/

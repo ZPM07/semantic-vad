@@ -1,0 +1,495 @@
+\documentclass[a4paper,11pt]{article}
+\usepackage[margin=25mm]{geometry}
+\usepackage{fontspec}
+\setmainfont{LibertinusSerif}[Extension=.otf,UprightFont=*-Regular,BoldFont=*-Bold,ItalicFont=*-Italic,BoldItalicFont=*-BoldItalic]
+\setmonofont{DejaVuSansMono}[Extension=.ttf,UprightFont=*,BoldFont=*-Bold,ItalicFont=*-Oblique,BoldItalicFont=*-BoldOblique,Scale=0.83]
+\usepackage[russian,english]{babel}
+\usepackage{amsmath,amssymb,graphicx,booktabs,tabularx,array,placeins}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage[unicode,hidelinks]{hyperref}
+\hypersetup{pdftitle={Semantic End-of-Turn Detection for Russian Telephony}}
+\usepackage{microtype}
+\definecolor{audblue}{HTML}{25577A}
+\definecolor{audred}{HTML}{A14638}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\pp}{\,\text{pp}}
+\setlength{\emergencystretch}{2em}
+\renewcommand{\arraystretch}{1.16}
+
+\title{Semantic End-of-Turn Detection\\for Russian Telephony}
+\author{Vasily Smirnov, Danil Vagapov, Tatyana Kutkina\\HongXiang Zhou, Denis Smolyaninov}
+\date{2026}
+
+\begin{document}
+\maketitle
+\begin{abstract}
+We investigate whether an audio model can determine that a speaker has finished
+their turn and whether a transcript improves the decision. We compare GigaAM v3
+with LoRA adapters, Smart Turn v3.2, text classifiers, and audio--text late
+fusion. On the Russian Smart Turn test split with a shared eight-second window,
+GigaAM reaches 96.25\% accuracy versus 94.41\% for the baseline. On the Russian
+telephony validation set, domain adaptation reaches 0.701 ROC AUC versus 0.600
+for Smart Turn on LLM annotations. Adding RuBERT-tiny2 improves ROC AUC by 5.0
+percentage points over calibrated audio on LLM annotations, but reduces it by
+5.1 points on a label derived from speaker changes. The benefit of text remains
+unconfirmed under an independent labeling criterion.
+Project code: \url{https://github.com/ZPM07/semantic-vad}.
+\end{abstract}
+
+\section{Introduction}
+A voice agent must decide when to start responding. A fixed silence threshold
+treats a pause before the next word, a completed thought, and a brief
+acknowledgment in the same way. An early response can interrupt the user,
+while a late response adds latency. Acoustic voice activity detection (VAD)
+detects the presence of speech. Semantic VAD estimates whether the other party
+can take the floor.
+
+Our target domain is two-channel Russian telephony recorded at 8 kHz. Audio
+is processed at 16 kHz. The detector receives a speech segment identified by
+acoustic VAD and predicts one of the four classes in Table~\ref{tab:labels}.
+The main comparison uses the binary task of \code{complete} versus the remaining
+classes, compatible with Smart Turn. We study audio adaptation on a common
+benchmark, transfer from DUSHa to telephony, and the value of text under
+different labeling schemes.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+Class & Interpretation \\
+\midrule
+\code{complete} & The speaker has finished their turn. \\
+\code{incomplete} & The speaker is likely to continue after a pause. \\
+\code{backchannel} & A brief acknowledgment without taking the floor. \\
+\code{wait} & A request to wait or a signal of a temporary pause. \\
+\bottomrule
+\end{tabularx}
+\caption{End-of-turn classes.}\label{tab:labels}
+\end{table}
+
+\subsection{Team}
+The repository lists the project team~\cite{project}. The commit history
+credits Vasily Smirnov (ZPM07) with the audio experiments, data preparation,
+and experiment documentation. Tatyana Kutkina (tatyana-kutkina) implemented
+the text and hybrid experiments and wrote their technical report. Danil Vagapov
+(adast), HongXiang Zhou (Tolia-GH), and Denis Smolyaninov (tlum1) are listed as
+team members. Their individual responsibilities are not documented on the
+main branch.
+
+\section{Related Work}
+An acoustic VAD identifies speech activity. A simple turn detector triggers
+after a fixed duration of silence. Our reference uses Silero VAD~\cite{silero}
+and a 300 ms threshold. Smart Turn v3.2~\cite{smart} uses Whisper Tiny and a
+turn-completion classifier that scores the last eight seconds after a pause.
+For the Russian test split (1,468 clips), Pipecat reports accuracy and F1 of
+92.03\% and 0.927 for v3.0, 92.64\% and 0.932 for v3.1 GPU, 93.53\% and
+0.940 for v3.2 CPU, and 94.41\% and 0.947 for v3.2 GPU~\cite{smartbench}.
+
+GigaAM v3~\cite{gigaam} is pretrained on Russian speech. We adapt its
+representations with LoRA~\cite{lora}, which trains low-rank updates while
+keeping the original weights frozen. The text branch uses Russian-language
+BERT models~\cite{rubert,tiny}. Sharon et al.~\cite{sharon} found that
+frame-level prosody reduced false alarms in their streaming protocol and
+that textual cues could trigger premature decisions. TurnBench~\cite{turnbench}
+evaluates recall, latency, and false positives against manually annotated
+dialogue boundaries. Comparable streaming evaluation on Russian telephony
+remains open.
+
+\section{Model Description}
+\subsection{Audio Model}
+GigaAM v3 CTC encodes a mono waveform into hidden states $h_1,\dots,h_T$
+of size 768. We mask padding and concatenate mean and max pooling:
+\[
+z=\left[\frac{1}{T}\sum_{t=1}^{T}h_t\ ;\ \max_{1\leq t\leq T}h_t\right].
+\]
+The 1,536-dimensional vector feeds a head with LayerNorm, a 256-unit linear
+projection, ReLU, dropout of 0.2, and an output layer. We evaluate two,
+three, and four classes. The three-class scheme merges \code{wait} into
+\code{incomplete}, while the Smart Turn binary control uses a compact
+one-logit linear head.
+
+LoRA adapters with rank 16 and $\alpha=32$ are inserted into the attention
+and feed-forward linear layers. DUSHa and telephony use classification and
+auxiliary speech recognition during training:
+\[
+\mathcal L=\mathcal L_{\mathrm{CE}}+0.3\,\mathcal L_{\mathrm{CTC}}.
+\]
+Only the classification head is used for the decision. On Smart Turn the
+CTC objective is disabled because \code{spoken\_text} is empty for the
+synthetic subset. Text used in later experiments comes from a separate ASR run.
+
+\subsection{Text Models and Late Fusion}
+The linear text baseline uses TF-IDF with word 1--2-grams, within-word
+character 2--5-grams, a minimum document frequency of two, and logistic
+regression with $C=1$. The neural alternatives are RuBERT-tiny2 (three layers,
+about 29 million parameters) and RuBERT-base (12 layers, about 178 million
+parameters). All weights and the one-logit head are fine-tuned.
+
+The default input is the current utterance in lowercase without punctuation.
+Other variants retain punctuation or add up to three prior utterances.
+Smart Turn uses GigaAM v3 CTC transcripts. DUSHa and telephony use the
+cleaned \code{target} field from the manifest. The classifiers exclude
+the following utterances, which were available to the LLM annotator.
+
+An unregularized logistic regression fits late fusion in logit space:
+\[
+p_{\mathrm{hybrid}}=\sigma\bigl(a\,\operatorname{logit}(p_{\mathrm{audio}})
+ +b\,\operatorname{logit}(p_{\mathrm{text}})+c\bigr).
+\]
+Probabilities are clipped to $[0.0001,0.9999]$. A separate audio-only model
+with $a$ and $c$ fitted on the same folds controls for calibration.
+
+\section{Datasets}
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}LrrrL@{}}
+\toprule
+Dataset & Train & Val & Test & Label source \\
+\midrule
+Smart Turn Russian, stratified & 11,669 & 1,297 & 1,468 & Native \code{endpoint\_bool} \\
+Smart Turn Russian, CRC32 & 11,638 & 1,328 & 1,468 & Native \code{endpoint\_bool} \\
+DUSHa, 10 h & 18,667 & 2,000 & --- & LLM reading transcripts \\
+Telephony, 23 calls & 2,266 & 630 & --- & LLM and behavioral labels \\
+\bottomrule
+\end{tabularx}
+\caption{Number of clips. The Smart Turn protocols partition the same
+training data differently and share the external test set.}
+\label{tab:data}
+\end{table}
+
+\paragraph{Smart Turn v3.2.}
+The Russian subset~\cite{smartdata} is CC BY 4.0 and contains synthetic
+16 kHz mono speech. Test contains 771 complete and 697 incomplete clips.
+The presence and position of fillers are strong clues due to the generation
+procedure. The control run stratifies train and val by label and fillers.
+The main run divides train and val using \code{CRC32(id)}.
+
+\paragraph{DUSHa.}
+DUSHa was developed for speech emotion recognition~\cite{dusha}. We use
+acted Russian speech from its
+\href{https://huggingface.co/datasets/xbgoose/dusha}{Hugging Face mirror}.
+Of 170,359 annotated segments, a fixed ten-hour subset was used for the
+experiments. Its validation set includes 868 \code{complete}, 576
+\code{incomplete}, 541 \code{backchannel}, and 15 \code{wait} clips.
+
+\paragraph{Telephony demos.}
+The corpus contains 19 DataHive and four InfoBayAI calls, yielding 2,896 clips
+and 2.31 hours of speech. Training and validation use 16 and seven distinct
+calls. Validation has 176 \code{complete}, 412 \code{incomplete}, 39
+\code{backchannel}, and three \code{wait} clips. The dataset card does not
+specify a public license for redistributing the recordings. The repository
+documents their provenance and artifact hashes.
+
+\paragraph{Segmentation and annotation.}
+The pipeline transcribes speech with word timestamps, segments it with
+Silero VAD, and writes a manifest. Parameters include a probability threshold
+of 0.5, minimum silence of 200 ms, minimum speech of 250 ms, and 30 ms
+padding. Qwen3.8-Flash-Next-FP8 labels the target with available preceding
+and following context. Repeated LLM annotation agreed on 93.2\% of 1,248
+segments. This measures repeatability. Human validation remains pending.
+
+The telephony behavioral label treats a turn as complete when the next
+speaker is the other party and incomplete when the same party resumes.
+Removing final turns and overlapping cases leaves 570 clips, about 40\%
+positive. Agreement with the LLM is 73\%. Observed speaker changes are
+an imperfect proxy for semantic completion.
+
+\FloatBarrier
+\section{Experiments}
+\subsection{Metrics}
+At threshold 0.5, we measure accuracy and F1 for \code{complete}. For
+multiclass evaluation we average F1 across classes.
+\[
+\mathrm{Accuracy}=\frac{TP+TN}{TP+TN+FP+FN},\qquad
+\mathrm{F1}=\frac{2TP}{2TP+FP+FN}.
+\]
+ROC AUC is the probability that a random positive example scores above
+a random negative, with half credit for ties. We also examine PR AUC and
+false completion rates, including Smart Turn strata for middle and final fillers.
+Paired percentile bootstrap intervals use 2,000 resamples and seed 42.
+Audio comparisons resample clips. Fusion on DUSHa and telephony resamples
+recordings or calls as groups. With only seven validation calls, telephone
+confidence intervals remain approximate.
+
+\subsection{Training and Evaluation Protocols}
+\begin{itemize}
+\item \textbf{Smart Turn, shared 8 s window.} Train the two-class head on
+the CRC32 split with CTC disabled, and evaluate both models on the final
+eight seconds of each test clip at threshold 0.5.
+\item \textbf{Smart Turn, control run.} Compare a linear probe and LoRA
+with BCE on the stratified split. GigaAM sees the full clip, and Smart Turn
+uses its native eight-second window.
+\item \textbf{DUSHa and telephony.} Train on DUSHa and adapt to telephone
+calls. Version v1 uses unbalanced sampling, and v2 uses weighted sampling.
+GigaAM receives full audio for the reported comparison, and Smart Turn
+retains its native window.
+\item \textbf{Fusion.} Fit weights on val and apply them to test for
+Smart Turn. On DUSHa and telephony, use out-of-fold predictions within
+val, with ten folds grouped by recording or seven folds grouped by call.
+Text runs use seeds 42, 1, and 2, and metrics are averaged over seeds.
+\end{itemize}
+Typical audio settings for DUSHa and telephony use batch size 16, up to
+15 epochs, patience 4, and epoch selection by macro-F1. Learning rates
+are $10^{-3}$ for the head and $2\cdot10^{-4}$ for LoRA. The Smart Turn
+control uses batch size 32, up to 20 epochs, and selection by ROC AUC.
+RuBERT uses AdamW, batch size 32, inputs up to 128 tokens, and ROC AUC
+selection within ten epochs. The tiny2 and base learning rates are
+$5\cdot10^{-5}$ and $2\cdot10^{-5}$. Text epoch selection on DUSHa and
+telephony uses grouped slices of training data. Telephony text models
+initialize from the DUSHa weights.
+
+\subsection{Baselines}
+The external baseline is zero-shot Smart Turn v3.2. Simple baselines
+always predict \code{incomplete} or use silence duration. Further
+comparisons include an audio linear probe, TF-IDF, RuBERT, and an
+ASR-to-LLM cascade. The cascade sees transcripts up through the target.
+One variant shares its underlying model with the annotator, which can
+favor it when scored against LLM labels.
+
+\section{Results}
+\subsection{Audio Detection on Smart Turn}
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}Lrrr@{}}
+\toprule
+Model and protocol & Accuracy & F1 complete & ROC AUC \\
+\midrule
+\multicolumn{4}{@{}l}{Shared final eight-second window, external test} \\
+Smart Turn v3.2, GPU rerun & 0.9441 & 0.9474 & 0.9773 \\
+GigaAM + LoRA, CRC32 split & \textbf{0.9625} & \textbf{0.9648} & \textbf{0.9885} \\
+\midrule
+\multicolumn{4}{@{}l}{Control run, full clips for GigaAM} \\
+Smart Turn v3.2, CPU rerun & 0.9332 & 0.9377 & 0.9739 \\
+GigaAM, linear probe & 0.7841 & 0.7766 & 0.8800 \\
+GigaAM + LoRA, stratified split & \textbf{0.9625} & \textbf{0.9640} & \textbf{0.9925} \\
+\bottomrule
+\end{tabularx}
+\caption{Two audio comparisons on 1,468 Russian Smart Turn test clips.
+The GPU baseline row reports the project's rerun.}\label{tab:smart}
+\end{table}
+With the shared window, GigaAM gains $+1.86\pp$ accuracy (95\% CI
+$[+0.75,+3.00]$) and $+1.13\pp$ ROC AUC ($[+0.50,+1.84]$).
+In the control run, false completions on incomplete clips with middle
+fillers fell from 11.56\% to 3.64\%. For final fillers they fell from
+2.53\% to 1.05\%. These results apply to synthetic speech. The adapted
+three-class telephony model (v2) obtains 0.833 ROC AUC when transferred
+back to Smart Turn without training on it.
+
+\subsection{Audio Detection on DUSHa and Telephony}
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}Lrrr@{}}
+\toprule
+Model & Accuracy & F1 complete & ROC AUC \\
+\midrule
+\multicolumn{4}{@{}l}{DUSHa, 2,000 clips} \\
+Always \code{incomplete} & 0.566 & 0.000 & 0.500 \\
+Smart Turn v3.2 & 0.478 & 0.569 & 0.554 \\
+GigaAM trained on DUSHa & 0.743 & 0.679 & 0.809 \\
+GigaAM, domain adaptation v1 & 0.679 & 0.575 & 0.724 \\
+\midrule
+\multicolumn{4}{@{}l}{Telephony, 630 clips} \\
+Always \code{incomplete} & 0.721 & 0.000 & 0.500 \\
+Silence, 300 ms threshold & 0.371 & 0.409 & 0.523 \\
+Smart Turn v3.2 & 0.430 & 0.457 & 0.600 \\
+GigaAM trained on DUSHa & 0.700 & 0.152 & 0.618 \\
+GigaAM, domain adaptation v1 & 0.711 & 0.350 & 0.701 \\
+GigaAM, domain adaptation v2 & 0.665 & 0.489 & 0.691 \\
+ASR $\to$ LLM, Flash-Next & 0.771 & 0.657 & 0.793 \\
+\bottomrule
+\end{tabularx}
+\caption{Binary evaluation against LLM labels at a model threshold of 0.5.}
+\label{tab:domain}
+\end{table}
+Compared with Smart Turn, the gain in ROC AUC is $+25.5\pp$
+on DUSHa (CI $[+22.5,+28.6]$) and $+10.1\pp$ for v1 on telephony
+(CI $[+4.5,+15.8]$). At threshold 0.5, v1 loses 10.7 F1 points,
+whereas v2 gains 3.2 with CI $[-2.5,+8.7]$. Domain adaptation improves
+ranking, and the operating point determines performance at a given
+threshold. On DUSHa, v1 adaptation lowers ROC AUC from 0.809 to 0.724.
+
+On three-class telephony, macro-F1 rises from 0.496 to 0.622 for v1
+and 0.625 for v2. On DUSHa, the four-class head obtains F1 0.774 on
+the 15 \code{wait} examples. Telephony has three such examples on val,
+too few for reliable evaluation.
+
+\subsection{Prosody}
+A separate branch compares 14 utterance-level features of F0, energy,
+pauses, duration, and speech rate. Across three runs per condition,
+mean F1 on clean Smart Turn is 0.9552 with prosody and 0.9614 without.
+In a single-seed test with randomized trailing silence, the models lose
+2.23 and 5.58 F1 points, respectively. On perturbed clips, prosody adds
+$+3.02\pp$ F1 with CI $[+1.46,+4.61]$. This demonstrates robustness to
+a specific perturbation. The effect on natural telephony remains untested.
+
+\FloatBarrier
+\subsection{Contribution of Text}
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}Lrrrrr@{}}
+\toprule
+Dataset and label & Audio & \multicolumn{2}{c}{Text} & \multicolumn{2}{c}{Hybrid} \\
+\cmidrule(lr){3-4}\cmidrule(l){5-6}
+ & & tiny2 & base & tiny2 & base \\
+\midrule
+Smart Turn, native & 0.991 & 0.897 & 0.932 & 0.992 & 0.992 \\
+DUSHa, LLM & 0.809 & 0.873 & 0.897 & 0.884 & 0.903 \\
+Telephony, LLM & 0.701 & 0.704 & 0.719 & 0.731 & 0.739 \\
+Telephony, behavioral & 0.640 & 0.507 & 0.504 & 0.589 & 0.589 \\
+\bottomrule
+\end{tabularx}
+\caption{ROC AUC of audio, text, and fusion. The final row uses calibrated
+audio and text.}\label{tab:hybrid}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+ width=.76\linewidth,height=5.9cm,xmin=-10,xmax=12,ymin=.5,ymax=4.5,
+ ytick={4,3,2,1},
+ yticklabels={Smart Turn,DUSHa (LLM),Telephony (LLM),Telephony (behavioral)},
+ yticklabel style={font=\footnotesize},xtick={-10,-5,0,5,10},
+ xlabel={$\Delta$ ROC AUC, percentage points},
+ xmajorgrids,grid style={gray!20},tick align=outside,axis line style={gray!55},
+ legend style={at={(.5,1.03)},anchor=south,legend columns=2,draw=none,font=\footnotesize}
+]
+\draw[gray,densely dashed] (axis cs:0,.5) -- (axis cs:0,4.5);
+\addplot+[only marks,mark=*,audblue,thick,error bars/.cd,x dir=both,x explicit]
+ coordinates {(.02,4.11) += (.04,0) -= (.04,0)
+ (7.6,3.11) += (1.5,0) -= (1.4,0)
+ (5,2.11) += (3.2,0) -= (3.5,0)
+ (-5.1,1.11) += (3.8,0) -= (3.6,0)};
+\addlegendentry{RuBERT-tiny2}
+\addplot+[only marks,mark=square*,audred,thick,error bars/.cd,x dir=both,x explicit]
+ coordinates {(.07,3.89) += (.12,0) -= (.10,0)
+ (9.5,2.89) += (1.5,0) -= (1.4,0)
+ (5.8,1.89) += (3.5,0) -= (4.3,0)
+ (-5.1,.89) += (3.2,0) -= (2.9,0)};
+\addlegendentry{RuBERT-base}
+\end{axis}
+\end{tikzpicture}
+\caption{ROC AUC difference (hybrid minus audio) and 95\% confidence
+intervals. DUSHa and telephony use calibrated audio as the reference,
+which can change differences relative to Table~\ref{tab:hybrid}.}
+\label{fig:hybrid}
+\end{figure}
+
+On Smart Turn, neither hybrid meets the prespecified accuracy improvement
+criterion because its confidence interval includes zero. The DUSHa gains
+against LLM labels persist after excluding 343 repeated phrases. Gains
+also persist on telephone LLM labels when repeated phrases are excluded.
+On the behavioral label the effect reverses (Figure~\ref{fig:hybrid}),
+consistent with text reproducing some decisions of the text-based annotator.
+An independent human audit is needed to assess semantic completion.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}Lrrl@{}}
+\toprule
+Utterance excerpt (translated) & $p_{\text{audio}}$ & $p_{\text{hybrid}}$ & LLM label \\
+\midrule
+“They do have your products there, right?” & 0.45 & 0.68 & \code{complete} \\
+“Hello, good afternoon.” & 0.43 & 0.53 & \code{incomplete} \\
+\bottomrule
+\end{tabularx}
+\caption{Telephone error analysis (RuBERT-tiny2, seed 42). The decision
+threshold is 0.5. Punctuation is shown for readability.}
+\label{tab:examples}
+\end{table}
+Text corrects the first example in Table~\ref{tab:examples} relative to
+the LLM label. In the second, a complete greeting triggers prematurely
+because the speaker goes on to talk. In that run, fusion corrected 41
+errors made by calibrated audio and introduced 27.
+
+\paragraph{Latency.}
+Median classification time including tokenization on an RTX 5070 Ti
+was 2.0 ms for tiny2 and 4.4 ms for base (100 clips). ASR latency
+and time to a streaming turn decision were not measured.
+
+\FloatBarrier
+\section{Scope of the Comparisons and Reproducibility}
+\paragraph{Results on our annotations.}
+The project added turn-completion annotations to DUSHa and the demo calls.
+GigaAM outperforms zero-shot Smart Turn v3.2 in ROC AUC on both, and
+telephony v1 also outperforms a silence threshold (Table~\ref{tab:domain}).
+These are the best results among the audio detectors evaluated on
+the respective validation sets. Some text and hybrid approaches score
+higher against the same LLM annotations. The claim is specific to
+these compared systems and labels.
+
+\paragraph{Results on a benchmark with prior work.}
+On the same Russian test set, GigaAM + LoRA outperforms Pipecat's
+published Smart Turn v3.2 GPU accuracy and F1 with the shared eight-second
+window (Table~\ref{tab:smart}). The reference is Pipecat's public
+technical benchmark~\cite{smartbench}. The sources reviewed for this
+report did not establish a paper or independent leaderboard reporting
+results on the same Russian split.
+
+Smart Turn uses synthetic speech, and DUSHa mostly contains isolated
+acted utterances. Telephony evaluation uses seven demo calls without
+a separate test set. Selecting the audio epoch on the same validation
+set may inflate performance. The \code{wait} class is rare. The LLM
+annotator sees future dialogue, whereas classifiers score the current
+turn from inputs available at decision time. Some disagreements
+may reflect ambiguity in the task itself.
+
+Offline audit packages cover 122 telephony and 135 DUSHa clips.
+Independent human annotation should hide the LLM label, its confidence,
+and future context. Human labels can be joined to saved predictions
+by \code{seg\_id} to recompute metrics without retraining. The audit
+sample is stratified, so the resulting metrics describe that subset.
+
+\paragraph{Repository.}
+The README describes experiments and commands. \code{src/semantic\_vad/}
+contains models and metrics, \code{scripts/} contains the data and
+evaluation pipeline, \code{tests/} contains tests, and
+\code{docs/eval\_results/} contains archived metrics. Project code is
+licensed under MIT. Reproduction uses Python 3.12+, \code{uv}, and
+\code{uv.lock}. Code and metrics are pinned to commit \code{dfa7c6f}~\cite{project}.
+Weights, audio, manifests, and some per-clip probabilities are stored separately.
+Provenance and checksums are in the
+\href{https://github.com/ZPM07/semantic-vad/blob/dfa7c6f/docs/release_manifest.md}{release manifest}.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+Stage & Scripts in \code{scripts/} \\
+\midrule
+Shared benchmark & \code{download\_data.py}, \code{download\_weights.py},
+\code{smart\_turn\_prepare.py}, \code{eval\_protocol\_8s.py} \\
+Audio control run & \code{prepare\_splits.py}, \code{eval\_smart\_turn.py},
+\code{train\_gigaam.py} \\
+DUSHa and telephony & \code{train\_dusha.py}, \code{eval\_binary\_our\_data.py},
+\code{compare\_sota\_our\_data.py} \\
+Fusion & \code{transcribe\_gigaam.py}, \code{train\_text\_eot.py},
+\code{eval\_hybrid.py}, \code{text\_hybrid\_our\_data.py} \\
+Audit sampling & \code{audit\_pack.py} \\
+\bottomrule
+\end{tabularx}
+\caption{Reproduction entry points. See the README and the text and
+fusion technical report for arguments and required artifacts.}
+\end{table}
+
+\FloatBarrier
+\section{Conclusion}
+GigaAM v3 with LoRA improves performance on Russian Smart Turn under
+the shared eight-second protocol. Domain adaptation raises ROC AUC
+on LLM-annotated telephony from 0.618 to 0.701. Threshold choice and
+class balancing change the ranking and recall trade-off. Prosody
+improves robustness to trailing silence perturbation in a controlled test.
+Fusion improves ranking against telephone LLM labels but loses on
+behavioral labels. The audio model remains the primary detector.
+Next steps are independent human annotation of telephone clips and
+measurement of latency and premature decisions in a causal streaming protocol.
+
+\clearpage
+\begingroup
+\small
+\bibliographystyle{unsrt}
+\bibliography{lit}
+\endgroup
+\end{document}
