@@ -43,3 +43,13 @@ uv run python scripts/score_gigaam_ablations.py
 - Для [DUSHa](dataset_dusha.md) используем 53 исходных parquet из [закреплённой ревизии](https://huggingface.co/datasets/xbgoose/dusha/tree/e3e309de7723f4dc4a0230b4b9d725061d561044/data). Положите шарды в `data/dusha_raw/data` и запустите `uv run python scripts/restore_dusha_10h.py`. Шарды можно обрабатывать частями.
 - Для телефонии нужны 20 MP3 [DataHive](https://huggingface.co/datasets/datahiveai/russian-conversations-sample) в `data/datahive_ru_sample/preview`, parquet с шестью дорожками [InfoBayAI](https://huggingface.co/datasets/InfoBayAI/Russian_Call_Center_Audio_Dataset_Dual_Channel) и ffmpeg. Оба источника указывают [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Доступ к InfoBayAI требует авторизации. Запуск — `uv run python scripts/restore_domain.py --infobay-parquet 0000.parquet`.
 - Скрипты используют границы из манифестов. При повторном запуске Silero на телефонии границы 18 из 2 896 фрагментов отличались на 32–320 мс. В экспериментах оставлены исходные таймкоды. Аудио приведено к моно 16 кГц. Это отдельная проверка на метках команды, сгенерированных LLM.
+
+## Перенос на Smart Turn
+
+Проверяем те же 15 финальных моделей на 1 468 русских записях Smart Turn test. Обучение и выбор эпохи выполняются без Smart Turn. Для лосса и пулинга сравниваем последние 8 с по протоколу бенчмарка. Для контекста сравниваем те же окна с полным аудио базовой модели. Бинарная метка — `endpoint_bool`, скор — P(complete), порог — 0,5. На всех 1 468 примерах окно в 1 с меняет вход, окно в 8 с затрагивает 544 примера.
+
+```bash
+uv run python scripts/transfer_gigaam_ablations.py --device cuda
+```
+
+Этот результат отражает перенос с телефонии на синтетические записи. В проектном эксперименте на 96,25% модель дообучали на Smart Turn train.

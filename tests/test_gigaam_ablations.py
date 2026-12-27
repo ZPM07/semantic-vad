@@ -246,3 +246,18 @@ def test_restore_infobay_by_label_and_speaker_not_row_order(tmp_path):
     channels = infobay_channels(path, tmp_path)
     assert channels["ib_Sample_-_02", "spk1"][0].read_bytes() == b"first"
     assert channels["ib_Sample_-_01", "spk0"][0].read_bytes() == b"second"
+
+
+def test_smart_turn_positive_class_and_fixed_threshold():
+    from transfer_gigaam_ablations import score_windows
+
+    labels = np.array([0, 1, 0, 1])
+    lengths = np.array([3, 5, 9, 10]) * 16000
+    scores = {
+        "full": np.array([0.1, 0.5, 0.2, 0.8]),
+        "last_8s": np.array([0.1, 0.5, 0.9, 0.4]),
+    }
+    result = score_windows(scores, labels, lengths)
+    assert result["full"]["accuracy"] == 1
+    assert result["last_8s"]["accuracy"] == 0.5
+    assert result["last_8s"]["cropped"] == {"n": 2, "auc_full": 1.0, "auc_window": 0.0}

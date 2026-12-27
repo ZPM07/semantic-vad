@@ -112,9 +112,9 @@ def predict(clf, waves, device, batch):
     return torch.cat(probs).numpy()
 
 
-def predict_windows(waves, full, predict_fn):
+def predict_windows(waves, full, predict_fn, windows=WINDOWS):
     """Режем исходную волну перед энкодером. Короткие реплики сохраняют свой прогноз."""
-    for seconds in WINDOWS:
+    for seconds in windows:
         limit = seconds * SAMPLE_RATE
         indices = [i for i, w in enumerate(waves) if len(w) > limit]
         probs = full.copy()
