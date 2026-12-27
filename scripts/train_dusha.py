@@ -13,8 +13,8 @@ complete/incomplete/backchannel, wait слит с incomplete) или complete_vs
 
 import argparse
 import json
-from collections.abc import Callable
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -24,12 +24,18 @@ from torch import nn
 from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
+from train_gigaam import (
+    autocast_context,
+    freeze_batchnorm,
+    set_seed,
+    warmup_cosine_lambda,
+)
 
 from semantic_vad import metrics
 from semantic_vad.dusha import (
     LABEL_ARITY,
-    LABEL_SCHEMES,
     LABEL_SCHEME_CLASSES,
+    LABEL_SCHEMES,
     target_plain_text,
 )
 from semantic_vad.gigaam_classifier import (
@@ -43,12 +49,6 @@ from semantic_vad.gigaam_classifier import (
     text_to_ids,
 )
 from semantic_vad.paths import DUSHA_DIR, EVAL_RESULTS_DIR, WEIGHTS_DIR
-from train_gigaam import (
-    autocast_context,
-    freeze_batchnorm,
-    set_seed,
-    warmup_cosine_lambda,
-)
 
 SEED = 42
 SCHEME_BY_ARITY = {arity: scheme for scheme, arity in LABEL_ARITY.items()}
@@ -133,6 +133,36 @@ def loader_for(rows, root, vocab, args, shuffle: bool) -> DataLoader:
     )
 
 
+def eot_state(clf, label_scheme: str, val_macro_f1: float) -> dict:
+    """Малый чекпойнт без замороженных весов GigaAM."""
+    state = {
+        "val_macro_f1": val_macro_f1,
+        "label_scheme": label_scheme,
+        "n_classes": clf.n_classes,
+        "mlp_state": clf.mlp.state_dict(),
+        "lora_state": {
+            k: v.detach().cpu() for k, v in clf.state_dict().items() if "lora" in k
+        },
+        "pooling": clf.pooling,
+    }
+    if clf.query is not None:
+        state["query"] = clf.query.detach().cpu()
+    return state
+
+
+def restore_eot_state(clf, state: dict) -> None:
+    """Старые чекпойнты использовали только mean+max."""
+    clf.set_pooling(state.get("pooling", "mean_max"))
+    if clf.query is not None:
+        with torch.no_grad():
+            clf.query.copy_(state["query"])
+    clf.mlp.load_state_dict(state["mlp_state"])
+    result = clf.load_state_dict(state["lora_state"], strict=False)
+    bad = [k for k in (*result.missing_keys, *result.unexpected_keys) if "lora" in k]
+    if bad:
+        raise ValueError(f"LoRA-адаптер не загрузился целиком: {bad[:3]} ...")
+
+
 def load_eot_checkpoint(
     clf, checkpoint: Path, device: torch.device, lora_r: int = 16, lora_alpha: int = 32
 ) -> dict:
@@ -144,11 +174,7 @@ def load_eot_checkpoint(
     """
     init = torch.load(checkpoint, weights_only=False, map_location=device)
     setup_lora(clf, r=lora_r, alpha=lora_alpha, dropout=0.0)
-    clf.mlp.load_state_dict(init["mlp_state"])
-    result = clf.load_state_dict(init["lora_state"], strict=False)
-    bad = [k for k in (*result.missing_keys, *result.unexpected_keys) if "lora" in k]
-    if bad:
-        raise ValueError(f"LoRA-адаптер не загрузился целиком: {bad[:3]} ...")
+    restore_eot_state(clf, init)
     return init
 
 
@@ -164,11 +190,14 @@ def eval_probs(clf, rows, root, vocab, device, args) -> np.ndarray:
     return torch.cat(probs).numpy()
 
 
-def train_lora_ctc(clf, train_rows, val_rows, root, vocab, device, args):
+def lora_epochs(clf, loader, device, args):
+    """Общий цикл LoRA + CE (+CTC). Выбор эпохи остаётся у вызывающего кода."""
     if not any("lora" in name for name, _ in clf.named_parameters()):
         setup_lora(clf, r=args.lora_r, alpha=args.lora_alpha, dropout=args.lora_dropout)
     print("обучаемых параметров:", n_trainable(clf))
     head_params = list(clf.mlp.parameters())
+    if clf.query is not None:
+        head_params.append(clf.query)
     lora_params = [
         p for n, p in clf.named_parameters() if p.requires_grad and "lora" in n
     ]
@@ -179,19 +208,11 @@ def train_lora_ctc(clf, train_rows, val_rows, root, vocab, device, args):
         ],
         weight_decay=args.weight_decay,
     )
-    loader = loader_for(train_rows, root, vocab, args, shuffle=True)
     total_steps = max(len(loader), 1) * args.epochs
     scheduler = torch.optim.lr_scheduler.LambdaLR(
         optimizer, warmup_cosine_lambda(total_steps)
     )
-    out_dir = args.out_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
-    label_of = label_fn(args)
-    y_val = np.array([label_of(r["label"]) for r in val_rows])
-
-    best_f1, bad_epochs = -1.0, 0
-    history: list[dict] = []
-    for epoch in range(args.epochs):
+    for _ in range(args.epochs):
         clf.train()
         freeze_batchnorm(clf)
         ce_sum = ctc_sum = 0.0
@@ -218,12 +239,25 @@ def train_lora_ctc(clf, train_rows, val_rows, root, vocab, device, args):
             scheduler.step()
             ce_sum += ce.item()
             ctc_sum += ctc.item()
+        yield ce_sum / max(len(loader), 1), ctc_sum / max(len(loader), 1)
+
+
+def train_lora_ctc(clf, train_rows, val_rows, root, vocab, device, args):
+    loader = loader_for(train_rows, root, vocab, args, shuffle=True)
+    out_dir = args.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    label_of = label_fn(args)
+    y_val = np.array([label_of(r["label"]) for r in val_rows])
+
+    best_f1, bad_epochs = -1.0, 0
+    history: list[dict] = []
+    for epoch, (ce, ctc) in enumerate(lora_epochs(clf, loader, device, args)):
         probs = eval_probs(clf, val_rows, root, vocab, device, args)
         m = metrics.multiclass_metrics(probs, y_val, n_classes=args.n_classes)
         row = {
             "epoch": epoch,
-            "ce": ce_sum / max(len(loader), 1),
-            "ctc": ctc_sum / max(len(loader), 1),
+            "ce": ce,
+            "ctc": ctc,
             "val_macro_f1": m["macro_f1"],
             "val_accuracy": m["accuracy"],
         }
@@ -234,31 +268,17 @@ def train_lora_ctc(clf, train_rows, val_rows, root, vocab, device, args):
         )
         if m["macro_f1"] > best_f1:
             best_f1, bad_epochs = m["macro_f1"], 0
-            torch.save(
-                {
-                    "val_macro_f1": best_f1,
-                    "label_scheme": args.label_scheme,
-                    "n_classes": args.n_classes,
-                    "mlp_state": clf.mlp.state_dict(),
-                    "lora_state": {
-                        k: v.detach().cpu()
-                        for k, v in clf.state_dict().items()
-                        if "lora" in k
-                    },
-                },
-                out_dir / "model.pt",
-            )
+            torch.save(eot_state(clf, args.label_scheme, best_f1), out_dir / "model.pt")
         else:
             bad_epochs += 1
             if bad_epochs >= args.patience:
                 break
     best = torch.load(out_dir / "model.pt", weights_only=False)
-    clf.mlp.load_state_dict(best["mlp_state"])
-    clf.load_state_dict(best["lora_state"], strict=False)
+    restore_eot_state(clf, best)
     return best_f1, history
 
 
-def main() -> None:
+def training_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, default=DUSHA_DIR / "manifest.jsonl")
     parser.add_argument("--root", type=Path, default=DUSHA_DIR)
@@ -301,7 +321,11 @@ def main() -> None:
         action="store_true",
         help="уравновесить классы в обучающих батчах (WeightedRandomSampler)",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> None:
+    args = training_parser().parse_args()
     # Размер головы задаётся схемой меток — отдельного флага нет, чтобы голову
     # нельзя было рассогласовать с разметкой.
     args.n_classes = LABEL_ARITY[args.label_scheme]

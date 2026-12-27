@@ -1,11 +1,10 @@
-"""Классификатор конца реплики поверх энкодера GigaAM v3 CTC (бинарный и 3-классный)."""
+"""Классификатор конца реплики поверх энкодера GigaAM v3 CTC."""
 
 from __future__ import annotations
 
 import json
 import sys
 from pathlib import Path
-from typing import Tuple
 
 import torch
 from torch import Tensor, nn
@@ -16,6 +15,7 @@ D_MODEL = 768
 LORA_TARGETS = ["linear_q", "linear_k", "linear_v", "linear_out", "linear1", "linear2"]
 MLP_HIDDEN = 256
 MLP_DROPOUT = 0.2
+POOLING_MODES = ("mean_max", "mean", "max", "attention")
 
 
 def _module(parent: nn.Module, name: str) -> nn.Module:
@@ -28,7 +28,7 @@ def _module(parent: nn.Module, name: str) -> nn.Module:
 
 def _masked_subsampling(
     sub: nn.Module, x: Tensor, lengths: Tensor
-) -> Tuple[Tensor, Tensor]:
+) -> tuple[Tensor, Tensor]:
     """StridingSubsampling (conv1d-вариант) с занулением паддинга после каждого conv.
 
     Без маски последний кадр «видит» за границей записи не нули (как при одиночном
@@ -70,7 +70,7 @@ def load_backbone(dirpath: Path | None = None, device: str = "cpu") -> nn.Module
 
 
 class EotClassifier(nn.Module):
-    """Энкодер GigaAM + маскированный mean+max pooling + голова.
+    """Энкодер GigaAM + маскированный пулинг (по умолчанию mean+max) + голова.
 
     n_classes<=1 — бинарная голова (Linear 2D→1, логит complete);
     n_classes>1 — голова из плана кита: LN → Linear 2D→256 → ReLU → Dropout 0.2 → Linear 256→C.
@@ -82,6 +82,7 @@ class EotClassifier(nn.Module):
         freeze_backbone: bool = True,
         dropout: float = 0.1,
         n_classes: int = 1,
+        pooling: str = "mean_max",
     ):
         super().__init__()
         self.backbone = backbone
@@ -98,17 +99,29 @@ class EotClassifier(nn.Module):
             self.norm = nn.LayerNorm(2 * D_MODEL)
             self.dropout = nn.Dropout(dropout)
             self.head = nn.Linear(2 * D_MODEL, 1)
+        self.set_pooling(pooling)
         if freeze_backbone:
             for param in self.backbone.parameters():
                 param.requires_grad = False
 
+    def set_pooling(self, mode: str) -> None:
+        """Настроить пулинг до создания оптимизатора или при загрузке весов."""
+        if mode not in POOLING_MODES:
+            raise ValueError(f"неизвестный пулинг: {mode}")
+        self.pooling = mode
+        self.query = None
+        if mode == "attention":
+            # Нулевой запрос начинает с равных весов и сохраняет RNG головы и LoRA.
+            weight = self.mlp[0].weight if self.n_classes > 1 else self.norm.weight
+            self.query = nn.Parameter(weight.new_zeros(D_MODEL))
+
     def encode(self, wav: Tensor, length: Tensor) -> Tensor:
         """Волна (B, N) 16 кГц → pooled-вектор (B, 2*D_MODEL)."""
-        return pool_frames(*encode_frames(self, wav, length))
+        return pool_frames(*encode_frames(self, wav, length), self.pooling, self.query)
 
     def head_from_frames(self, enc: Tensor, enc_len: Tensor) -> Tensor:
         """Логиты по кадрам энкодера — общий ствол CE и CTC-веток в тренировке."""
-        pooled = pool_frames(enc, enc_len)
+        pooled = pool_frames(enc, enc_len, self.pooling, self.query)
         if self.n_classes > 1:
             return self.mlp(pooled)
         return self.head(self.dropout(self.norm(pooled)))
@@ -120,7 +133,7 @@ class EotClassifier(nn.Module):
 
 def encode_frames(
     clf: EotClassifier, wav: Tensor, length: Tensor
-) -> Tuple[Tensor, Tensor]:
+) -> tuple[Tensor, Tensor]:
     """Волна (B, N) → кадры энкодера (B, T, D_MODEL) и их длины (B,) — для CTC-ветки."""
     feats, feat_len = _module(clf.backbone, "preprocessor")(wav, length)
     frames = torch.arange(feats.shape[-1], device=feats.device)
@@ -129,15 +142,31 @@ def encode_frames(
     return enc.transpose(1, 2), enc_len
 
 
-def pool_frames(enc: Tensor, enc_len: Tensor) -> Tensor:
-    """Маскированный mean+max pooling по кадрам: (B,T,D), (B,) → (B, 2*D)."""
+def pool_frames(
+    enc: Tensor, enc_len: Tensor, mode: str = "mean_max", query: Tensor | None = None
+) -> Tensor:
+    """Маскированный пулинг (B,T,D) → (B,2D). Одну статистику дублируем,
+    чтобы во всех опытах сохранить размер, инициализацию и нормализацию головы.
+    """
     steps = torch.arange(enc.shape[1], device=enc.device) < enc_len.unsqueeze(1)
+    if mode == "attention":
+        if query is None:
+            raise ValueError("для attention нужен обучаемый вектор запроса")
+        scores = (enc * query).sum(-1)
+        weights = scores.masked_fill(~steps, torch.finfo(scores.dtype).min).softmax(1)
+        pooled = (enc * weights.masked_fill(~steps, 0).unsqueeze(-1)).sum(1)
+        return pooled.repeat(1, 2)
+    if mode not in ("mean", "max", "mean_max"):
+        raise ValueError(f"неизвестный пулинг: {mode}")
     mean = (enc * steps.unsqueeze(-1)).sum(1) / enc_len.clamp(min=1).unsqueeze(1)
+    if mode == "mean":
+        return mean.repeat(1, 2)
     mx = enc.masked_fill(~steps.unsqueeze(-1), -torch.inf).amax(1)
-    return torch.cat([mean, torch.nan_to_num(mx, neginf=0.0)], dim=-1)
+    mx = torch.nan_to_num(mx, neginf=0.0)
+    return mx.repeat(1, 2) if mode == "max" else torch.cat([mean, mx], dim=-1)
 
 
-def ctc_vocab(dirpath: Path | None = None) -> Tuple[list[str], int]:
+def ctc_vocab(dirpath: Path | None = None) -> tuple[list[str], int]:
     """Посимвольный словарь чекпойнта GigaAM CTC и id blank (= len(vocab))."""
     dirpath = Path(dirpath) if dirpath else GIGAAM_WEIGHTS_DIR / "ctc"
     cfg = json.loads((dirpath / "config.json").read_text())
