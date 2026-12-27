@@ -1,20 +1,16 @@
-"""Парные абляции GigaAM. DUSHa 10 ч → вся телефония.
-
-uv run python scripts/ablate_gigaam.py
-"""
+"""Два этапа обучения GigaAM и перенос готовых моделей на Smart Turn rus."""
 
 import argparse
-import hashlib
 import json
 import math
 from itertools import islice
 from pathlib import Path
-from time import monotonic
 
 import numpy as np
 import torch
+from eval_smart_turn_rus import predict_complete
 from sklearn.metrics import roc_auc_score
-from sklearn.model_selection import GroupShuffleSplit
+from sklearn.model_selection import GroupKFold, GroupShuffleSplit
 from torch.nn.utils.rnn import pad_sequence
 from train_dusha import (
     DushaDataset,
@@ -26,13 +22,12 @@ from train_dusha import (
 )
 from train_gigaam import autocast_context, set_seed
 
-from semantic_vad.data import SAMPLE_RATE
-from semantic_vad.dusha import CLASSES, four_label_to_index
+from semantic_vad.data import SAMPLE_RATE, decode_wav, load_rus_split
+from semantic_vad.dusha import four_label_to_index
 from semantic_vad.gigaam_classifier import (
     EotClassifier,
     ctc_vocab,
     load_backbone,
-    n_trainable,
     setup_lora,
 )
 from semantic_vad.metrics import multiclass_metrics
@@ -40,10 +35,9 @@ from semantic_vad.paths import (
     DOMAIN_DEMO_DIR,
     DUSHA_DIR,
     EVAL_RESULTS_DIR,
-    GIGAAM_WEIGHTS_DIR,
+    SMART_TURN_TEST_RUS_DIR,
 )
 
-# Только один фактор меняется относительно первой строки.
 RUNS = {
     "base": ("mean_max", 0.3),
     "ce_only": ("mean_max", 0.0),
@@ -52,40 +46,47 @@ RUNS = {
     "attention": ("attention", 0.3),
 }
 WINDOWS = (1, 2, 4, 8)
+SEEDS = (42, 1, 2)
+CV_EPOCHS = 5
 
 
-def split_rows(rows):
+def split_rows(rows, sizes):
     train = [r for r in rows if r["split"] == "train"]
     val = [r for r in rows if r["split"] == "val"]
-    if not train or not val:
-        raise ValueError("нужны непустые train и val")
+    if (len(train), len(val)) != sizes or len(rows) != sum(sizes):
+        raise ValueError(
+            f"ожидалось train/val {sizes}, получено {len(train), len(val)}"
+        )
     if {r["call_id"] for r in train} & {r["call_id"] for r in val}:
         raise ValueError("один звонок попал в train и val")
-    for field in ("seg_id", "wav"):
-        if len({r[field] for r in train + val}) != len(train) + len(val):
-            raise ValueError(f"повтор {field} в манифесте")
+    for key in ("seg_id", "wav"):
+        if len({r[key] for r in train + val}) != sum(sizes):
+            raise ValueError(f"повтор {key} в манифесте")
     return train, val
 
 
-def ctc_coverage(backbone, train):
-    """Между одинаковыми соседними символами CTC нужен кадр для blank."""
-    lengths = torch.tensor([len(w) for w, _, _ in train])
-    features = backbone.preprocessor.out_len(lengths)
-    frames = backbone.encoder.pre_encode.calc_output_length(features)
-    needed = torch.tensor([len(t) + int((t[1:] == t[:-1]).sum()) for _, _, t in train])
-    return {
-        "empty": int((needed == 0).sum()),
-        "too_long": int((needed > frames).sum()),
-        "alignable": int(((needed > 0) & (needed <= frames)).sum()),
-    }
+def load_corpus(path, sizes):
+    with path.open(encoding="utf-8") as f:
+        train, val = split_rows([json.loads(s) for s in f if s.strip()], sizes)
+    vocab, _ = ctc_vocab()
+
+    def read(rows):
+        return list(DushaDataset(rows, path.parent, vocab, four_label_to_index))
+
+    return (
+        read(train),
+        read(val),
+        [r["call_id"] for r in train],
+        [r["call_id"] for r in val],
+    )
 
 
 class TrainBatches:
     """Все реплики раз в эпоху. Порядок независим от RNG модели и варианта лосса."""
 
-    def __init__(self, examples, batch, seed):
-        self.examples, self.batch = examples, batch
-        self.rng = np.random.default_rng(seed)
+    def __init__(self, examples, args):
+        self.examples, self.batch = examples, args.batch
+        self.rng = np.random.default_rng(args.seed)
 
     def __len__(self):
         return math.ceil(len(self.examples) / self.batch)
@@ -99,21 +100,21 @@ class TrainBatches:
 
 
 @torch.inference_mode()
-def predict(clf, waves, device, batch):
+def predict(clf, waves, args):
     clf.eval()
     probs = []
-    for start in range(0, len(waves), batch):
-        chunk = waves[start : start + batch]
-        lengths = torch.tensor([len(w) for w in chunk], device=device)
-        wav = pad_sequence(chunk, batch_first=True).to(device)
-        with autocast_context(device):
+    for start in range(0, len(waves), args.batch):
+        chunk = waves[start : start + args.batch]
+        lengths = torch.tensor([len(w) for w in chunk], device=args.device)
+        wav = pad_sequence(chunk, batch_first=True).to(args.device)
+        with autocast_context(args.device):
             logits = clf(wav, lengths)
         probs.append(logits.float().softmax(-1).cpu())
     return torch.cat(probs).numpy()
 
 
 def predict_windows(waves, full, predict_fn, windows=WINDOWS):
-    """Режем исходную волну перед энкодером. Короткие реплики сохраняют свой прогноз."""
+    """Режем волну до энкодера. У коротких реплик прогноз сохраняем побитово."""
     for seconds in windows:
         limit = seconds * SAMPLE_RATE
         indices = [i for i, w in enumerate(waves) if len(w) > limit]
@@ -123,173 +124,59 @@ def predict_windows(waves, full, predict_fn, windows=WINDOWS):
         yield f"last_{seconds}s", probs
 
 
-def auc(y, p):
-    # Индекс complete в четырёхклассовой голове равен нулю.
-    if not (y == 0).any() or not (y != 0).any():
-        return None
-    return float(roc_auc_score(y == 0, p[:, 0]))
-
-
-def summarize(predictions, y, calls, lengths):
-    """Парные разности на одних репликах. Чувствительность к исключению звонка."""
-    base = predictions["base"]
-    base_auc = auc(y, base)
-    if base_auc is None:
-        raise ValueError("для ROC AUC нужны complete и остальные метки")
-    result = {}
-    groups = {c: calls != c for c in np.unique(calls)}
-    windows = {f"last_{s}s": s * SAMPLE_RATE for s in WINDOWS}
-    for name, p in predictions.items():
-        score = auc(y, p)
-        multi = multiclass_metrics(p, y, n_classes=len(CLASSES))
-        row = {
-            "auc": score,
-            "delta_auc": score - base_auc,
-            "macro_f1": multi["macro_f1"],
-            "f1_complete": multi["per_class_f1"][0],
-        }
-        row["delta_without_call"] = {}
-        for call, keep in groups.items():
-            ref = auc(y[keep], base[keep])
-            row["delta_without_call"][call] = (
-                auc(y[keep], p[keep]) - ref if ref is not None else None
-            )
-        if name in windows:
-            cut = lengths > windows[name]
-            row["cropped"] = {
-                "n": int(cut.sum()),
-                "n_complete": int((y[cut] == 0).sum()),
-                "auc_full": auc(y[cut], base[cut]),
-                "auc_window": auc(y[cut], p[cut]),
-            }
-        result[name] = row
-    return result
-
-
-def domain_dev(rows):
-    """Фиксированный сплит для выбора эпохи, целые звонки только из train."""
-    groups = [r["call_id"] for r in rows]
-    split = GroupShuffleSplit(n_splits=1, test_size=0.15, random_state=42)
-    return next(split.split(rows, groups=groups))
-
-
-def load_corpus(path, sizes, vocab):
-    with path.open(encoding="utf-8") as f:
-        rows = [json.loads(line) for line in f if line.strip()]
-    train, val = split_rows(rows)
-    if (len(train), len(val)) != sizes:
-        raise ValueError(
-            f"{path.name}: ожидалось train/val {sizes}, получено {len(train), len(val)}"
+def predict_domain(clf, waves, args):
+    full = predict(clf, waves, args)
+    predictions = {args.variant: full}
+    if args.variant == "base":
+        predictions.update(
+            predict_windows(waves, full, lambda chunk: predict(clf, chunk, args))
         )
-    missing = [r["wav"] for r in train + val if not (path.parent / r["wav"]).is_file()]
-    if missing:
-        raise FileNotFoundError(
-            f"{path.name}: нет {len(missing)} WAV, первый {missing[0]}"
-        )
-    parts = [
-        list(DushaDataset(part, path.parent, vocab, four_label_to_index))
-        for part in (train, val)
-    ]
-    return train, val, *parts
+    return predictions
 
 
-def save_state(path, state):
-    tmp = path.with_suffix(".tmp")
-    torch.save(state, tmp)
-    tmp.replace(path)
-
-
-def write_json(path, data):
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
-        encoding="utf-8",
-    )
-    tmp.replace(path)
-
-
-def check_config(path, config):
-    if path.exists():
-        if json.loads(path.read_text(encoding="utf-8")) != config:
-            raise ValueError(f"{path}: несовместимый запуск, задайте другой --out")
-    else:
-        write_json(path, config)
-
-
-def fit(clf, examples, args):
+def fit(clf, train, args):
     set_seed(args.seed)
-    batches = TrainBatches(examples, args.batch, args.seed)
-    for epoch, (ce, ctc) in enumerate(lora_epochs(clf, batches, args.device, args), 1):
-        if not math.isfinite(ce + ctc):
-            raise ValueError(f"эпоха {epoch}: нечисловой лосс")
-        yield {"epoch": epoch, "ce": ce, "ctc": ctc}
+    return lora_epochs(clf, TrainBatches(train, args), args.device, args)
 
 
-def select_epoch(clf, train, dev, args, folder, stage, metric):
-    """Одна и та же ранняя остановка для всех вариантов. Сохраняем кривую целиком."""
+def select_epoch(clf, train, dev, args, folder, stage):
     waves, labels, _ = zip(*dev)
     y = np.array(labels)
-    history = []
-    best = None
-    for row in fit(clf, train, args):
-        probs = predict(clf, waves, args.device, args.batch)
-        row["macro_f1"] = multiclass_metrics(probs, y, len(CLASSES))["macro_f1"]
-        row["auc"] = auc(y, probs)
-        if row[metric] is None:
-            raise ValueError("в dev отсутствует один из классов complete / прочие")
+    metric = "macro_f1" if stage == "pretrain" else "auc"
+    history, best = [], None
+    for epoch, (ce, ctc) in enumerate(fit(clf, train, args), 1):
+        p = predict(clf, waves, args)
+        row = {
+            "epoch": epoch,
+            "ce": ce,
+            "ctc": ctc,
+            "macro_f1": multiclass_metrics(p, y, 4)["macro_f1"],
+            "auc": float(roc_auc_score(y == 0, p[:, 0])),
+        }
         history.append(row)
         if best is None or row[metric] > best[metric]:
             best = row
             if stage == "pretrain":
-                save_state(
-                    folder / "pretrain.pt", eot_state(clf, "4class", best["macro_f1"])
+                torch.save(
+                    eot_state(clf, "4class", row["macro_f1"]), folder / "pretrain.pt"
                 )
-        write_json(folder / f"{stage}.json", {"best": best, "history": history})
         print(stage, row, flush=True)
-        if row["epoch"] - best["epoch"] >= args.patience:
+        if epoch - best["epoch"] >= args.patience:
             break
+    (folder / f"{stage}.json").write_text(
+        json.dumps({"best": best, "history": history}, allow_nan=False)
+    )
     return best["epoch"]
 
 
-def run_condition(name, args, corpus, folder, config):
-    pre_train, pre_val, train, fit_idx, dev_idx, waves, y, calls, lengths = corpus
-    folder.mkdir(parents=True, exist_ok=True)
-    pooling, args.ctc_weight = RUNS[name]
-    check_config(
-        folder / "settings.json",
-        {
-            **config,
-            "seed": args.seed,
-            "pooling": pooling,
-            "ctc_weight": args.ctc_weight,
-        },
-    )
-    if (folder / "predictions.npz").is_file():
-        return
-    start = monotonic()
-    backbone = load_backbone()
-    set_seed(args.seed)
-    clf = EotClassifier(backbone, n_classes=len(CLASSES), pooling=pooling).to(
-        args.device
-    )
-    setup_lora(clf, r=args.lora_r, alpha=args.lora_alpha, dropout=args.lora_dropout)
-    counts = {
-        k: ctc_coverage(backbone, v)
-        for k, v in (("pretrain", pre_train), ("domain", train))
-    }
-    if not all(c["alignable"] for c in counts.values()):
-        raise ValueError("нет пригодных транскриптов для CTC")
-    print(f"seed={args.seed} {name} {counts}", flush=True)
-    # Отдельный маркер завершения, чтобы не принять прерванную эпоху за готовый этап.
-    state_path = folder / "pretrain.pt"
-    done = folder / "pretrain.done"
-    if not done.exists():
-        epoch = select_epoch(
-            clf, pre_train, pre_val, args, folder, "pretrain", "macro_f1"
-        )
-        done.write_text(str(epoch), encoding="utf-8")
-    state = torch.load(state_path, map_location="cpu", weights_only=True)
+def train_model(clf, args, folder, pre, domain):
+    pre_train, pre_val, _, _ = pre
+    train, val, groups, calls = domain
+    select_epoch(clf, pre_train, pre_val, args, folder, "pretrain")
+    state = torch.load(folder / "pretrain.pt", map_location="cpu", weights_only=True)
     restore_eot_state(clf, state)
+    split = GroupShuffleSplit(n_splits=1, test_size=0.15, random_state=42)
+    fit_idx, dev_idx = next(split.split(train, groups=groups))
     n = select_epoch(
         clf,
         [train[i] for i in fit_idx],
@@ -297,141 +184,119 @@ def run_condition(name, args, corpus, folder, config):
         args,
         folder,
         "dev",
-        "auc",
     )
 
     # Сброс адаптеров и оптимизатора. Весь train, тот же график LR до выбранной эпохи.
     restore_eot_state(clf, state)
     history = []
-    for row in islice(fit(clf, train, args), n):
-        history.append(row)
-        print("refit", row, flush=True)
-    full = predict(clf, waves, args.device, args.batch)
-    f1 = multiclass_metrics(full, y, len(CLASSES))["macro_f1"]
-    save_state(folder / "domain.pt", eot_state(clf, "4class", f1))
-    predictions = {name: full}
-    if name == "base":
-        predictions.update(
-            predict_windows(
-                waves, full, lambda chunk: predict(clf, chunk, args.device, args.batch)
-            )
-        )
-    write_json(
-        folder / "refit.json",
-        {
-            "trainable": n_trainable(clf),
-            "ctc_targets": counts,
-            "history": history,
-            "elapsed_seconds": round(monotonic() - start, 2),
-        },
+    for epoch, (ce, ctc) in enumerate(islice(fit(clf, train, args), n), 1):
+        history.append({"epoch": epoch, "ce": ce, "ctc": ctc})
+        print("refit", history[-1], flush=True)
+    (folder / "refit.json").write_text(
+        json.dumps({"history": history}, allow_nan=False)
     )
-    tmp = folder / "predictions.tmp.npz"
-    np.savez_compressed(tmp, y=y, calls=calls, lengths=lengths, **predictions)
-    tmp.replace(folder / "predictions.npz")
+    waves, labels, _ = zip(*val)
+    predictions = predict_domain(clf, waves, args)
+    f1 = multiclass_metrics(predictions[args.variant], labels, 4)["macro_f1"]
+    torch.save(eot_state(clf, "4class", f1), folder / "domain.pt")
+    np.savez_compressed(
+        folder / "predictions.npz",
+        y=labels,
+        calls=calls,
+        lengths=list(map(len, waves)),
+        **predictions,
+    )
 
 
-def collect(folder):
-    """Сводим только полные наборы из пяти вариантов по совпадающим строкам."""
-    predictions = {}
-    for name in RUNS:
-        with np.load(folder / name / "predictions.npz") as data:
-            if name == "base":
-                y, calls, lengths = (data[k] for k in ("y", "calls", "lengths"))
-            for k, ref in (("y", y), ("calls", calls), ("lengths", lengths)):
-                if not np.array_equal(data[k], ref):
-                    raise ValueError(f"{name}: расходится {k}")
-            for key in data.files:
-                if key not in ("y", "calls", "lengths"):
-                    predictions[key] = data[key]
-    return summarize(predictions, y, calls, lengths)
+def cross_validate(clf, args, folder, domain):
+    """Проверка с одинаковым бюджетом на 16 звонках train, без выбора эпохи."""
+    train, _, groups, _ = domain
+    state = torch.load(folder / "pretrain.pt", map_location="cpu", weights_only=True)
+    folds = np.empty(len(train), dtype=int)
+    scores = {}
+    for k, (fit_idx, test_idx) in enumerate(GroupKFold(4).split(train, groups=groups)):
+        restore_eot_state(clf, state)
+        folds[test_idx] = k
+        waves = [train[i][0] for i in test_idx]
+        epochs = fit(clf, [train[i] for i in fit_idx], args)
+        for epoch, losses in enumerate(islice(epochs, CV_EPOCHS)):
+            print("fold", k, epoch + 1, losses, flush=True)
+            for name, p in predict_domain(clf, waves, args).items():
+                if name not in scores:
+                    scores[name] = np.full((CV_EPOCHS, len(train)), np.nan, np.float32)
+                scores[name][epoch, test_idx] = p[:, 0]
+    np.savez_compressed(
+        folder / "crossval.npz",
+        y=[label == 0 for _, label, _ in train],
+        calls=groups,
+        folds=folds,
+        **scores,
+    )
 
 
-def file_hash(path):
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+def transfer(clf, args, folder, rows):
+    state = torch.load(folder / "domain.pt", map_location="cpu", weights_only=True)
+    if state["pooling"] != clf.pooling:
+        raise ValueError("пулинг чекпойнта не соответствует варианту")
+    restore_eot_state(clf, state)
+    waves = [decode_wav(r.audio) for r in rows]
+
+    def infer(chunk):
+        return predict_complete(clf, chunk, args.device)
+
+    full = infer(waves)
+    windows = WINDOWS if args.variant == "base" else (8,)
+    np.savez_compressed(
+        folder / "transfer.npz",
+        y=[r.label for r in rows],
+        lengths=list(map(len, waves)),
+        full=full,
+        **dict(predict_windows(waves, full, infer, windows)),
+    )
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--domain-root", type=Path, default=DOMAIN_DEMO_DIR)
-    parser.add_argument("--dusha-root", type=Path, default=DUSHA_DIR)
-    parser.add_argument("--seeds", type=int, nargs="+", default=[42, 1, 2])
-    parser.add_argument("--variants", choices=RUNS, nargs="+", default=list(RUNS))
-    parser.add_argument("--epochs", type=int, default=15)
-    parser.add_argument("--patience", type=int, default=4)
-    parser.add_argument("--batch", type=int, default=16)
-    parser.add_argument(
-        "--device", default="cuda" if torch.cuda.is_available() else "cpu"
-    )
+    parser.add_argument("mode", choices=["train", "crossval", "transfer"])
     parser.add_argument(
         "--out", type=Path, default=EVAL_RESULTS_DIR / "gigaam_ablations"
     )
-    opts = parser.parse_args()
-    if min(opts.batch, opts.epochs, opts.patience) < 1 or len(set(opts.seeds)) != len(
-        opts.seeds
-    ):
-        parser.error("нужны разные сиды, положительные batch, patience и epochs")
-    args = training_parser().parse_args([])
-    args.batch, args.epochs, args.patience = opts.batch, opts.epochs, opts.patience
-    args.device = torch.device(opts.device)
-    pre_manifest = opts.dusha_root / "manifest_10h.jsonl"
-    manifest = opts.domain_root / "manifest.jsonl"
-    vocab, _ = ctc_vocab()
-    _, _, pre_train, pre_val = load_corpus(pre_manifest, (18667, 2000), vocab)
-    train_rows, val_rows, train, val = load_corpus(manifest, (2266, 630), vocab)
-    fit_idx, dev_idx = domain_dev(train_rows)
-    waves, labels, _ = zip(*val)
-    calls = np.array([r["call_id"] for r in val_rows])
-    lengths = np.array([len(w) for w in waves])
-    corpus = (
-        pre_train,
-        pre_val,
-        train,
-        fit_idx,
-        dev_idx,
-        waves,
-        np.array(labels),
-        calls,
-        lengths,
+    parser.add_argument("--seeds", type=int, nargs="+", default=SEEDS)
+    parser.add_argument("--variants", choices=RUNS, nargs="+", default=list(RUNS))
+    parser.add_argument(
+        "--device", default="cuda" if torch.cuda.is_available() else "cpu"
     )
-    config = {
-        "pretrain_sha256": file_hash(pre_manifest),
-        "domain_sha256": file_hash(manifest),
-        "weights_sha256": file_hash(GIGAAM_WEIGHTS_DIR / "ctc" / "pytorch_model.bin"),
-        "torch": torch.__version__,
-        "dev_calls": sorted({train_rows[i]["call_id"] for i in dev_idx}),
-        "train_sizes": [
-            len(pre_train),
-            len(pre_val),
-            len(train),
-            len(dev_idx),
-            len(val),
-        ],
-        "config": {
-            k: getattr(args, k)
-            for k in (
-                "batch",
-                "epochs",
-                "patience",
-                "lr_head",
-                "lr_lora",
-                "weight_decay",
-                "grad_clip",
-                "lora_r",
-                "lora_alpha",
-                "lora_dropout",
-            )
-        },
-    }
-    opts.out.mkdir(exist_ok=True, parents=True)
-    check_config(opts.out / "config.json", config)
+    opts = parser.parse_args()
+    args = training_parser().parse_args(["--label-scheme", "4class"])
+    args.device = torch.device(opts.device)
+    if opts.mode == "train":
+        pre = load_corpus(DUSHA_DIR / "manifest_10h.jsonl", (18667, 2000))
+    if opts.mode != "transfer":
+        domain = load_corpus(DOMAIN_DEMO_DIR / "manifest.jsonl", (2266, 630))
+    else:
+        rows = load_rus_split(SMART_TURN_TEST_RUS_DIR)
+        if len(rows) != 1468 or len({r.id for r in rows}) != 1468:
+            raise ValueError("нужны 1468 разных id Smart Turn rus test")
     for seed in opts.seeds:
-        args.seed = seed
-        folder = opts.out / str(seed)
         for name in opts.variants:
-            run_condition(name, args, corpus, folder / name, config)
-        if all((folder / k / "predictions.npz").exists() for k in RUNS):
-            write_json(folder / "summary.json", collect(folder))
+            args.seed, args.variant = seed, name
+            pooling, args.ctc_weight = RUNS[name]
+            folder = opts.out / str(seed) / name
+            if opts.mode == "train":
+                folder.mkdir(parents=True, exist_ok=False)
+            print(seed, name, flush=True)
+            backbone = load_backbone()
+            set_seed(seed)
+            clf = EotClassifier(backbone, n_classes=4, pooling=pooling).to(args.device)
+            setup_lora(
+                clf, r=args.lora_r, alpha=args.lora_alpha, dropout=args.lora_dropout
+            )
+            if opts.mode == "train":
+                train_model(clf, args, folder, pre, domain)
+            elif opts.mode == "crossval":
+                cross_validate(clf, args, folder, domain)
+            else:
+                transfer(clf, args, folder, rows)
 
 
 if __name__ == "__main__":

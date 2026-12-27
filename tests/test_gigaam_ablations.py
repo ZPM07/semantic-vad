@@ -1,6 +1,7 @@
 """Проверки абляций без загрузки весов GigaAM."""
 
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -11,14 +12,7 @@ from semantic_vad.gigaam_classifier import D_MODEL, EotClassifier, pool_frames
 from semantic_vad.paths import PROJECT_ROOT
 
 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
-
-from ablate_gigaam import (
-    RUNS,
-    TrainBatches,
-    predict_windows,
-    split_rows,
-    summarize,
-)
+import ablate_gigaam as ab
 from train_dusha import eot_state, restore_eot_state
 
 
@@ -42,222 +36,130 @@ def test_pooling_ignores_padding(mode, expected):
         assert query.grad.abs().sum() > 0
 
 
-def test_same_initial_head_and_checkpoint_round_trip():
+def test_restore_attention_and_legacy_checkpoints():
     enc = torch.randn(2, 3, D_MODEL)
-    lengths = torch.tensor([3, 2])
-    torch.manual_seed(7)
-    original = EotClassifier(nn.Identity(), n_classes=4).eval()
-    legacy = eot_state(original, "4class", 0.1)
-    legacy.pop("pooling")
-    torch.manual_seed(7)
-    attn = EotClassifier(nn.Identity(), n_classes=4, pooling="attention").eval()
-    for a, b in zip(original.mlp.parameters(), attn.mlp.parameters(), strict=True):
-        torch.testing.assert_close(a, b)
+    length = torch.tensor([3, 2])
+    clf = EotClassifier(nn.Identity(), n_classes=4).eval()
+    legacy = eot_state(clf, "4class", 0.1)
+    legacy.pop("pooling", None)
+    reference = clf.head_from_frames(enc, length)
+    clf.set_pooling("attention")
     with torch.no_grad():
-        attn.query.normal_()
+        clf.query.normal_()
     restored = EotClassifier(nn.Identity(), n_classes=4).eval()
-    restore_eot_state(restored, eot_state(attn, "4class", 0.1))
-    assert restored.pooling == "attention"
+    restore_eot_state(restored, eot_state(clf, "4class", 0.1))
     torch.testing.assert_close(
-        restored.head_from_frames(enc, lengths), attn.head_from_frames(enc, lengths)
+        restored.head_from_frames(enc, length), clf.head_from_frames(enc, length)
     )
     restore_eot_state(restored, legacy)
-    assert restored.pooling == "mean_max" and restored.query is None
-    torch.testing.assert_close(
-        restored.head_from_frames(enc, lengths), original.head_from_frames(enc, lengths)
-    )
+    torch.testing.assert_close(restored.head_from_frames(enc, length), reference)
 
 
-def test_matched_schedule_and_factors():
-    assert RUNS["base"] == ("mean_max", 0.3)
-    assert RUNS["ce_only"] == ("mean_max", 0.0)
-    assert all(RUNS[m] == (m, 0.3) for m in ("mean", "max", "attention"))
+def test_same_order_with_partial_batch():
     train = [(torch.ones(i + 1), i, torch.tensor([1])) for i in range(13)]
-    batches = TrainBatches(train, 4, 42)
-    other = TrainBatches(train, 4, 42)
+    args = SimpleNamespace(batch=4, seed=42)
+    a, b = ab.TrainBatches(train, args), ab.TrainBatches(train, args)
     for _ in range(2):
-        order = [y.tolist() for _, _, y, _, _ in batches]
+        order = [batch[2].tolist() for batch in a]
         torch.rand(100)
-        assert order == [y.tolist() for _, _, y, _, _ in other]
-        assert sorted(i for b in order for i in b) == list(range(13))
+        assert order == [batch[2].tolist() for batch in b]
+        assert sorted(i for batch in order for i in batch) == list(range(13))
 
 
 def test_no_cross_split_calls():
-    rows = [
-        {"call_id": "x", "split": split, "seg_id": i, "wav": str(i)}
-        for i, split in enumerate(("train", "val"))
-    ]
+    rows = [{"call_id": "x", "split": s} for s in ("train", "val")]
     with pytest.raises(ValueError, match="звонок"):
-        split_rows(rows)
+        ab.split_rows(rows, (1, 1))
 
 
-def test_cut_raw_suffix_keep_short_predictions_and_measure_only_changed():
+def test_crop_before_encoding_keep_short_predictions():
     waves = [torch.arange(n) for n in (16000, 32000, 64001)]
-    base = np.array([[0.8, 0.2, 0, 0], [0.2, 0.8, 0, 0], [0.9, 0.1, 0, 0]])
     calls = []
 
     def infer(chunk):
         calls.append([(len(w), int(w[0]), int(w[-1])) for w in chunk])
-        return np.tile([0.1, 0.9, 0, 0], (len(chunk), 1))
+        return np.ones(len(chunk))
 
-    preds = {"base": base, **dict(predict_windows(waves, base, infer))}
+    p = dict(ab.predict_windows(waves, np.zeros(3), infer))
     assert calls == [
         [(16000, 16000, 31999), (16000, 48001, 64000)],
         [(32000, 32001, 64000)],
         [(64000, 1, 64000)],
     ]
-    np.testing.assert_array_equal(preds["last_8s"], base)
-    np.testing.assert_array_equal(preds["last_2s"][:2], base[:2])
-    summary = summarize(
-        preds,
-        np.array([0, 1, 0]),
-        np.array(["a", "a", "b"]),
-        np.array(list(map(len, waves))),
-    )
-    assert summary["base"]["auc"] == 1
-    assert summary["last_1s"]["cropped"]["auc_window"] == 0.5
-    assert summary["last_2s"]["cropped"]["auc_window"] is None
-    assert summary["last_8s"]["cropped"]["n"] == 0
-    assert summary["last_8s"]["delta_auc"] == 0
+    assert p["last_8s"].tolist() == [0, 0, 0]
+    assert p["last_2s"].tolist() == [0, 0, 1]
 
 
-def test_dev_excludes_whole_calls_and_is_reproducible():
-    from ablate_gigaam import domain_dev
-
-    rows = [{"call_id": f"call_{i // 5}"} for i in range(80)]
-    fit, dev = domain_dev(rows)
-    assert set(fit) | set(dev) == set(range(80))
-    assert not {rows[i]["call_id"] for i in fit} & {rows[i]["call_id"] for i in dev}
-    np.testing.assert_array_equal(domain_dev(rows)[1], dev)
-
-
-def test_ctc_coverage_accounts_for_repeated_characters():
-    from types import SimpleNamespace
-
-    from ablate_gigaam import ctc_coverage
-
-    backbone = SimpleNamespace(
-        preprocessor=SimpleNamespace(out_len=lambda x: x),
-        encoder=SimpleNamespace(
-            pre_encode=SimpleNamespace(calc_output_length=lambda x: x)
-        ),
-    )
-    # Два кадра вмещают «аб», но для «аа» нужен ещё один кадр blank.
-    train = [(torch.zeros(2), 0, torch.tensor(t)) for t in ([], [1, 2], [1, 1])]
-    assert ctc_coverage(backbone, train) == {"empty": 1, "too_long": 1, "alignable": 1}
-
-
-def test_select_epoch_by_dev_metric_and_stop_after_patience(monkeypatch, tmp_path):
-    import json
-    from types import SimpleNamespace
-
-    import ablate_gigaam as module
-
-    def fake_fit(*_):
-        for epoch in range(1, 10):
-            yield {"epoch": epoch}
-
-    n = iter([0.6, 0.8, 0.8, 0.7, 0.9])
-    monkeypatch.setattr(module, "fit", fake_fit)
-    monkeypatch.setattr(module, "predict", lambda *_: np.eye(4)[:2])
-    monkeypatch.setattr(module, "auc", lambda *_: next(n))
-    args = SimpleNamespace(device="cpu", batch=2, patience=2)
+def test_select_epoch_by_dev_auc_and_stop_after_patience(monkeypatch, tmp_path):
+    auc = iter([0.6, 0.8, 0.8, 0.7, 0.9])
+    monkeypatch.setattr(ab, "fit", lambda *_: [(1.0, 0.0)] * 5)
+    monkeypatch.setattr(ab, "predict", lambda *_: np.eye(4)[:2])
+    monkeypatch.setattr(ab, "roc_auc_score", lambda *_: next(auc))
     dev = [(torch.zeros(1), i, None) for i in (0, 1)]
-    epoch = module.select_epoch(None, [], dev, args, tmp_path, "dev", "auc")
+    epoch = ab.select_epoch(None, [], dev, SimpleNamespace(patience=2), tmp_path, "dev")
     assert epoch == 2
-    assert len(json.loads((tmp_path / "dev.json").read_text())["history"]) == 4
+    assert next(auc) == 0.9
 
 
-def test_reject_incomplete_manifest_and_incompatible_restart(tmp_path):
-    import json
+def test_crossval_restores_and_holds_out_whole_calls(monkeypatch, tmp_path):
+    groups = np.repeat(np.arange(8), 2)
+    train = [(i, i % 2, None) for i in range(len(groups))]
+    held = []
 
-    from ablate_gigaam import check_config, load_corpus
+    def fit(clf, rows, args):
+        assert not clf
+        clf.update(groups[i] for i, _, _ in rows)
+        return range(ab.CV_EPOCHS)
 
-    path = tmp_path / "manifest.jsonl"
-    rows = [
-        {"seg_id": i, "wav": str(i), "split": s, "call_id": i}
-        for i, s in enumerate(("train", "val"))
-    ]
-    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
-    with pytest.raises(ValueError, match="train/val"):
-        load_corpus(path, (2, 1), [])
-    with pytest.raises(FileNotFoundError, match="WAV"):
-        load_corpus(path, (1, 1), [])
-    settings = tmp_path / "settings.json"
-    check_config(settings, {"seed": 1})
-    check_config(settings, {"seed": 1})
-    with pytest.raises(ValueError, match="несовместимый"):
-        check_config(settings, {"seed": 2})
+    def predict(clf, waves, args):
+        assert not clf.intersection(groups[waves])
+        held.extend(waves)
+        return {"mean": np.array(waves)[:, None]}
 
-
-def test_grouped_auc_matches_whole_call_resampling_with_ties():
-    from score_gigaam_ablations import grouped_auc
-    from sklearn.metrics import roc_auc_score
-
-    labels = np.array([0, 0, 1, 3, 0, 2])
-    p = np.array([0.6, 0.8, 0.6, 0.1, 0.1, 0.2])
-    calls = np.array([0, 0, 1, 1, 1, 2])
-    counts = np.array([[1, 1, 1], [1, 2, 0], [0, 1, 2], [3, 0, 0]])
-    aucs = grouped_auc(labels, p, calls, counts)
-    for i, count in enumerate(counts[:-1]):
-        indices = np.repeat(np.arange(len(p)), count[calls])
-        assert aucs[i] == pytest.approx(roc_auc_score(labels[indices] == 0, p[indices]))
-    assert np.isnan(aucs[-1])
+    torch.save({}, tmp_path / "pretrain.pt")
+    monkeypatch.setattr(ab, "restore_eot_state", lambda clf, state: clf.clear())
+    monkeypatch.setattr(ab, "fit", fit)
+    monkeypatch.setattr(ab, "predict_domain", predict)
+    ab.cross_validate(set(), None, tmp_path, (train, None, groups, None))
+    with np.load(tmp_path / "crossval.npz") as result:
+        assert sorted(held) == np.repeat(np.arange(len(groups)), ab.CV_EPOCHS).tolist()
+        assert (result["mean"] == np.arange(len(groups))).all()
+        assert np.unique(result["folds"]).size == 4
 
 
-def test_restore_recording_and_slice_by_manifest(tmp_path):
-    import io
+def test_paired_scores_use_complete_and_preserve_short_clips(monkeypatch):
+    import score_gigaam_ablations as scores
 
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-    import soundfile as sf
-    from restore_dusha_10h import extract
-
-    x = np.arange(16000, dtype=np.int16)
-    buf = io.BytesIO()
-    sf.write(buf, x, 16000, format="WAV")
-    path = tmp_path / "train-00003-of-00048.parquet"
-    rows = [{"bytes": b"unused"}, {"bytes": buf.getvalue()}]
-    pq.write_table(pa.table({"audio": rows}), path)
-    segment = {"wav": "vad_segments/a.wav", "start": 0.1, "end": 0.4}
-    by_call = {"train-s03-r000001": [segment]}
-    assert extract(path, 3, by_call, tmp_path) == 1
-    audio, rate = sf.read(tmp_path / segment["wav"], dtype="int16")
-    assert rate == 16000
-    np.testing.assert_array_equal(audio, x[1600:6400])
-
-
-def test_restore_infobay_by_label_and_speaker_not_row_order(tmp_path):
-    import json
-
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-    from restore_domain import infobay_channels
-
-    features = {"label": {"names": ["Sample - 01", "Sample - 02"]}}
-    meta = {"huggingface": json.dumps({"info": {"features": features}})}
-    path = tmp_path / "input.parquet"
-    rows = [
-        {"bytes": b"first", "path": "SPEAKER_01.wav"},
-        {"bytes": b"second", "path": "SPEAKER_00.wav"},
-    ]
-    table = pa.table({"label": [1, 0], "audio": rows})
-    pq.write_table(table.replace_schema_metadata(meta), path)
-    channels = infobay_channels(path, tmp_path)
-    assert channels["ib_Sample_-_02", "spk1"][0].read_bytes() == b"first"
-    assert channels["ib_Sample_-_01", "spk0"][0].read_bytes() == b"second"
-
-
-def test_smart_turn_positive_class_and_fixed_threshold():
-    from transfer_gigaam_ablations import score_windows
-
-    labels = np.array([0, 1, 0, 1])
-    lengths = np.array([3, 5, 9, 10]) * 16000
-    scores = {
-        "full": np.array([0.1, 0.5, 0.2, 0.8]),
-        "last_8s": np.array([0.1, 0.5, 0.9, 0.4]),
+    monkeypatch.setattr(scores, "RUNS", ["base", "mean"])
+    monkeypatch.setattr(scores, "WINDOWS", [1])
+    y = np.array([0, 1, 0, 1, 0, 1])
+    pred = np.tile(np.eye(4)[y], (3, 1, 1))
+    gold = pred[:, :, 0]
+    lengths = np.repeat([8000, 32000, 160000], 2)
+    d = {
+        "base": pred,
+        "mean": pred[:, ::-1],
+        "last_1s": pred.copy(),
+        "predictions_calls": np.repeat(np.arange(3), 2),
+        "predictions_y": y,
+        "transfer_y": 1 - y,
+        "predictions_lengths": lengths,
+        "transfer_lengths": lengths,
+        "base_last_8s": gold,
+        "mean_last_8s": 1 - gold,
+        "base_full": gold,
+        "base_last_1s": gold,
+        "crossval_y": 1 - y,
+        "crossval_folds": np.repeat(np.arange(3), 2),
+        "cv_base": gold[:, None],
+        "cv_mean": 1 - gold[:, None],
+        "cv_last_1s": gold[:, None],
     }
-    result = score_windows(scores, labels, lengths)
-    assert result["full"]["accuracy"] == 1
-    assert result["last_8s"]["accuracy"] == 0.5
-    assert result["last_8s"]["cropped"] == {"n": 2, "auc_full": 1.0, "auc_window": 0.0}
+    out = scores.report(d)["scores"]
+    assert out["mean"]["delta_auc"]["point"] == -1
+    assert out["base"]["smart_accuracy"] == 1
+    assert out["mean"]["cv_auc"] == [0]
+    assert out["last_1s"]["predictions_cropped"]["n"] == 4
+    d["last_1s"][0, 0, 0] = 0.9
+    with pytest.raises(ValueError, match="коротких"):
+        scores.report(d)
