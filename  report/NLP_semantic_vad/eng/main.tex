@@ -230,8 +230,8 @@ shares its LLM with the annotator, which can inflate scores against those labels
 Model and protocol & Accuracy & F1 complete & ROC AUC & AP [95\% CI] \\
 \midrule
 \multicolumn{5}{@{}l}{Shared final eight-second window, external test} \\
-Smart Turn v3.2, GPU rerun & 0.9441 & 0.9474 & 0.9773 & 0.9731 \\
-GigaAM + LoRA, CRC32 split & \textbf{0.9625} & \textbf{0.9648} & \textbf{0.9885} & \textbf{0.9882} \\
+Smart Turn v3.2, GPU rerun & 0.9441 & 0.9474 & 0.9773 & 0.9731 [---] \\
+GigaAM + LoRA, CRC32 split & \textbf{0.9625} & \textbf{0.9648} & \textbf{0.9885} & \textbf{0.9882} [---] \\
 \midrule
 \multicolumn{5}{@{}l}{Control run, full clips for GigaAM} \\
 Smart Turn v3.2, CPU rerun & 0.9332 & 0.9377 & 0.9739 & 0.9691 [0.9564, 0.9800] \\
@@ -240,8 +240,8 @@ GigaAM + LoRA, stratified split & \textbf{0.9625} & \textbf{0.9640} & \textbf{0.
 \bottomrule
 \end{tabularx}
 \caption{Two audio comparisons on 1,468 Russian Smart Turn test clips.
-The GPU baseline row reports the project's rerun. Only AP point estimates
-are available for the shared eight-second window.}\label{tab:smart}
+The GPU baseline row reports the project's rerun. A dash in brackets
+indicates that the 95\% AP CI is unavailable.}\label{tab:smart}
 \end{table}
 With the shared window, accuracy rises by $1.84\pp$ (95\% CI
 $[+0.75,+3.00]$) and ROC AUC by $1.13\pp$ (95\% CI $[+0.50,+1.84]$).
@@ -249,10 +249,12 @@ Point estimates are test-score differences, with paired bootstrap CIs.
 In the control run, false completions on incomplete clips with middle
 fillers fell from 11.56\% to 3.64\%. For final fillers they fell from
 2.53\% to 1.05\%. The three-class telephony model v2 reached 0.833 ROC AUC
-on Smart Turn without additional training on it.
+on Smart Turn without additional training on it. These Smart Turn results
+are for synthetic speech.
 
-In the control run, LoRA gains $2.33\pp$ AP over Smart Turn CPU (paired
-95\% CI $[+1.31,+3.54]$). We matched saved predictions to labels by clip ID
+In the control run, the AP difference between LoRA and Smart Turn CPU is
+$2.33\pp$ using unrounded scores (paired 95\% CI $[+1.31,+3.54]$).
+We matched saved predictions to labels by clip ID
 for the AP CIs. Per-clip scores for the shared eight-second comparison
 are unavailable for computing AP CIs.
 
@@ -356,8 +358,10 @@ which can change differences relative to Table~\ref{tab:hybrid}.}
 \label{fig:hybrid}
 \end{figure}
 
-On Smart Turn both RuBERT models trail audio, and both hybrid accuracy
-gain intervals include zero. Gains against LLM labels persist after
+On Smart Turn the text-only RuBERT models trail audio in ROC AUC.
+The hybrids' ROC AUC point estimates are higher by 0.02 and 0.07 pp,
+but the 95\% CIs for both ROC AUC and accuracy gains include zero.
+Gains against LLM labels persist after
 excluding repeats (343 on DUSHa). On telephony the sign reverses with the
 behavioral label (Figure~\ref{fig:hybrid}). Some of the gain may come from
 the LLM annotator's reliance on text.
@@ -384,7 +388,6 @@ Median classification time including tokenization on an RTX 5070 Ti
 was 2.0 ms for tiny2 and 4.4 ms for base (100 clips). ASR latency
 and time to a streaming turn decision were not measured.
 
-\FloatBarrier
 \section{Limitations}
 Smart Turn uses synthetic speech, and DUSHa mostly contains isolated
 acted utterances. Telephony validation uses seven calls without a separate
