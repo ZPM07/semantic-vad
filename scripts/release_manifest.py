@@ -3,7 +3,7 @@
 
 Считает пофайловые sha256 и размеры, агрегатный хеш датасета (sha256 от
 конкатенации пофайловых хешей в сортировке по пути — проверяемо скриптом),
-и пишет docs/release_manifest.md и data/release/manifest.json. Пути S3 —
+и пишет docs/research/release_manifest.md и data/release/manifest.json. Пути S3 —
 шаблон: бакет задаётся при выгрузке, структура фиксирована этим скриптом.
 
 Запуск: uv run scripts/release_manifest.py [--skip-wav-hashes]
