@@ -4,9 +4,11 @@
 которая по аудио решает, закончил ли говорящий мысль. Задача — русская телефония
 8 кГц; 4 класса: `complete` / `incomplete` / `backchannel` / `wait`.
 
-Полный отчёт: [`report.pdf`](report.pdf). Курсовой отчёт: [rus](docs/report/rus/main.pdf),
-[eng](docs/report/eng/main.pdf) (исходники — `main.tex` рядом). Детальные отчёты
-по каждому треку и карточки датасетов в репозиторий не включены.
+Полный отчёт: [`report.pdf`](report.pdf). Карта экспериментов:
+[`docs/experiments.md`](docs/experiments.md); детальные отчёты —
+[`docs/eval_binary_rus.md`](docs/eval_binary_rus.md) (трек 1) и
+[`docs/eval_dusha.md`](docs/eval_dusha.md) (трек 2),
+[`docs/report_text_hybrid.md`](docs/report_text_hybrid.md) (текст и гибрид).
 
 ## Результаты (кратко)
 
@@ -37,7 +39,9 @@ ASR→LLM сильнее аудио, но это завышенная верхн
 DUSHa +7,6 [+6,2; +9,1]; телефония +5,0 [+1,5; +8,2]. На двух последних метки
 ставила LLM по тексту, что даёт текстовой модели фору. По независимой от LLM метке
 (кто заговорил следующим) гибрид на телефонии хуже аудио: −5,1 [−8,7; −1,3].
-Поэтому польза текста не подтверждена, основной остаётся аудиомодель.
+Поэтому польза текста не подтверждена, основной остаётся аудиомодель. Отчёт:
+[`docs/report_text_hybrid.md`](docs/report_text_hybrid.md), там же команды для
+повтора.
 
 ## Подход
 
@@ -62,8 +66,9 @@ DUSHa → доменный мост на живых звонках.
 
 Русского публичного бенчмарка end-of-turn с человеческой разметкой не
 существует — наша разметка телефонных данных сама по себе вклад. Фиксация
-датасетов с хешами — скриптами `scripts/dusha_freeze.py` и
-`scripts/release_manifest.py`.
+датасетов с хешами: [`docs/dataset_dusha.md`](docs/dataset_dusha.md),
+[`docs/dataset_domain_demo.md`](docs/dataset_domain_demo.md),
+[`docs/release_manifest.md`](docs/release_manifest.md).
 
 ## Окружение и запуск
 
@@ -96,7 +101,7 @@ uv run python scripts/eval_protocol_8s.py \
 
 # регрессия 3-классовых чекпойнтов на бенчмарке (нулевой перенос): размер головы
 # берётся из чекпойнта; сами эти три чекпойнта — из релизного пакета
-# (scripts/release_manifest.py), командами выше не собираются; чекпойнты
+# (docs/release_manifest.md), командами выше не собираются; чекпойнты
 # train_gigaam.py сюда не подаются
 uv run python scripts/eval_smart_turn_rus.py \
   --checkpoint weights/gigaam_eot_dusha_lora_best/model.pt \
@@ -115,7 +120,7 @@ uv run python scripts/train_dusha.py --manifest data/domain_demo/manifest.jsonl 
 uv run python scripts/compare_sota_our_data.py --dataset {domain,dusha}
 
 # текст и гибрид на DUSHa и телефонии: нужны манифесты и вероятности аудиомоделей,
-# аудио не нужно
+# аудио не нужно; полный список команд и Smart Turn — docs/report_text_hybrid.md
 uv run python scripts/download_weights.py rubert-tiny2
 for d in dusha domain; do
   uv run python scripts/text_hybrid_our_data.py train --dataset $d --model tiny2 --seed 42 1 2
@@ -125,13 +130,13 @@ uv run --with pytest pytest tests/
 ```
 
 Данные и веса в git не входят (`data/`, `weights/` в .gitignore); артефакты
-оценок зафиксированы в `docs/eval_results/`; релизный манифест датасетов
-регенерируется `scripts/release_manifest.py`.
+оценок зафиксированы в `docs/eval_results/`; релизный манифест датасетов —
+`docs/release_manifest.md` (регенерируется `scripts/release_manifest.py`).
 
 ## Структура репозитория
 
 ```
-docs/            # артефакты оценок (eval_results/), курсовой отчёт (report/)
+docs/            # отчёты: эксперименты, датасеты, оценки; PDF отчётов и статьи
 scripts/         # загрузка данных/весов, разметка, обучение, оценка, фиксация
 src/semantic_vad/# пакет: модели, датасеты, базлайны, пути
                       (просодические признаки — в ветке gigaam-smartturn-prosody)

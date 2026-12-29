@@ -18,9 +18,9 @@
 ## Структура репозитория
 
 ```
-report.pdf       # итоговый отчёт по проекту (исходник — docs/research/report_src.html, вне git)
-docs/            # артефакты оценок (eval_results/), курсовой отчёт (report/);
-                 # отчёты, доклады и статьи — локально в docs/research/ (вне git)
+report.pdf       # итоговый отчёт по проекту (исходник — docs/report_src.html)
+docs/            # отчёты экспериментов и карточки датасетов, артефакты оценок
+                 # (eval_results/), доклады PDF + статья arXiv 2609.11066
 src/semantic_vad/# пакет; все пути проекта — в semantic_vad.paths (src/paths.py — shim)
 scripts/         # конвейер целиком: загрузка данных/весов, разметка (LLM),
                  # обучение (train_gigaam/train_dusha), оценка, фиксация релиза

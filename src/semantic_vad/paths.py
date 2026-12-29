@@ -33,8 +33,8 @@ WEIGHTS_DIR = PROJECT_ROOT / "weights"
 SMART_TURN_WEIGHTS_DIR = WEIGHTS_DIR / "smart_turn"
 GIGAAM_WEIGHTS_DIR = WEIGHTS_DIR / "gigaam"
 
-# Локальные отчёты (генерируются скриптами, в git не входят)
-DOCS_DIR = PROJECT_ROOT / "docs" / "research"
+# Документация (в git)
+DOCS_DIR = PROJECT_ROOT / "docs"
 
 # Рабочие каталоги создаём заранее: скрипты пишут в них без промежуточных mkdir
 for directory in (
@@ -47,6 +47,5 @@ for directory in (
     WEIGHTS_DIR,
     SMART_TURN_WEIGHTS_DIR,
     GIGAAM_WEIGHTS_DIR,
-    DOCS_DIR,
 ):
     directory.mkdir(parents=True, exist_ok=True)
