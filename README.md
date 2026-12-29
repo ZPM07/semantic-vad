@@ -4,7 +4,8 @@
 которая по аудио решает, закончил ли говорящий мысль. Задача — русская телефония
 8 кГц; 4 класса: `complete` / `incomplete` / `backchannel` / `wait`.
 
-Полный отчёт: [`report.pdf`](report.pdf). Карта экспериментов:
+Полный отчёт: [`report.pdf`](report.pdf). Курсовой отчёт: [rus](docs/report/rus/main.pdf),
+[eng](docs/report/eng/main.pdf) (исходники — `main.tex` рядом). Карта экспериментов:
 [`docs/experiments.md`](docs/experiments.md); детальные отчёты —
 [`docs/eval_binary_rus.md`](docs/eval_binary_rus.md) (трек 1) и
 [`docs/eval_dusha.md`](docs/eval_dusha.md) (трек 2),
@@ -136,7 +137,8 @@ uv run --with pytest pytest tests/
 ## Структура репозитория
 
 ```
-docs/            # отчёты: эксперименты, датасеты, оценки; PDF отчётов и статьи
+docs/            # отчёты: эксперименты, датасеты, оценки; PDF отчётов и статьи;
+                 # курсовой отчёт — docs/report/{rus,eng}/
 scripts/         # загрузка данных/весов, разметка, обучение, оценка, фиксация
 src/semantic_vad/# пакет: модели, датасеты, базлайны, пути
                       (просодические признаки — в ветке gigaam-smartturn-prosody)
