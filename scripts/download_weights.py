@@ -147,7 +147,11 @@ def download_rev(repo: str, rev: str, out: Path, wanted, keep_all: bool) -> None
         if x["type"] == "file"
     ]
     files = (
-        listing if keep_all else [(p, s) for p, s in listing if p in wanted]  # по пути: имена в подкаталогах повторяются
+        listing
+        if keep_all
+        else [
+            (p, s) for p, s in listing if p in wanted
+        ]  # по пути: имена в подкаталогах повторяются
     )
     print(
         f"{repo}@{rev}: {len(files)} файлов, {sum(s for _, s in files) / 2**20:.1f} МБ -> {out}"
